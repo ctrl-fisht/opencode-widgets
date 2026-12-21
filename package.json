@@ -1,0 +1,40 @@
+{
+  "name": "opencode-widgets",
+  "version": "0.1.0",
+  "description": "Rich inline widgets and native interactive forms for OpenCode TUI",
+  "license": "MIT",
+  "author": "ctrl-fisht",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ctrl-fisht/opencode-widgets.git"
+  },
+  "homepage": "https://github.com/ctrl-fisht/opencode-widgets#readme",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-v2",
+    "tui",
+    "widgets",
+    "generative-ui",
+    "diagrams",
+    "forms"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./tui": "./tui.ts"
+  },
+  "files": [
+    "index.ts",
+    "tui.ts",
+    "render.ts",
+    "prompt.ts",
+    "AGENTS.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.0.0",
+    "@opentui/core": ">=0.8.0"
+  }
+}

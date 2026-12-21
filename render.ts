@@ -1,0 +1,1977 @@
+import type * as OpenTUI from "@opentui/core";
+import type { BoxRenderable, CliRenderer, Renderable, StyledText } from "@opentui/core";
+
+export type TuiLib = Pick<
+  typeof OpenTUI,
+  "BoxRenderable" | "TextRenderable" | "StyledText" | "RGBA" | "TextAttributes"
+>;
+
+export type Palette = {
+  text: string;
+  muted: string;
+  faint: string;
+  border: string;
+  panel: string;
+  bg: string;
+  success: string;
+  warning: string;
+  error: string;
+  info: string;
+  accent: string;
+  accent2: string;
+  accent3: string;
+  accent4: string;
+};
+
+const DARK_FALLBACK: Palette = {
+  text: "#e8e8f0",
+  muted: "#9a9aa8",
+  faint: "#6a6a78",
+  border: "#3a3a4a",
+  panel: "#15151d",
+  bg: "#0b0b10",
+  success: "#5fd38d",
+  warning: "#f0b35a",
+  error: "#f07178",
+  info: "#5aa7f0",
+  accent: "#6ea8fe",
+  accent2: "#c08cff",
+  accent3: "#4fd6d2",
+  accent4: "#ff8fa3",
+};
+
+const LIGHT_FALLBACK: Palette = {
+  text: "#1f1f24",
+  muted: "#5f5f6a",
+  faint: "#8f8f9c",
+  border: "#c8c8d4",
+  panel: "#f4f4f8",
+  bg: "#ffffff",
+  success: "#1d8f4e",
+  warning: "#b26a00",
+  error: "#c0392b",
+  info: "#2f6fd0",
+  accent: "#2f6fd0",
+  accent2: "#7a4fc4",
+  accent3: "#0e8a9a",
+  accent4: "#c2316a",
+};
+
+function rgbToHex(r: number, g: number, b: number) {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return "#" + [clamp(r), clamp(g), clamp(b)].map((n) => n.toString(16).padStart(2, "0")).join("");
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const h = /^#([0-9a-fA-F]{6})/.exec(hex.trim())?.[1];
+  if (!h) return [128, 128, 128];
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+
+function mix(a: string, b: string, amount: number) {
+  const [r1, g1, b1] = hexToRgb(a);
+  const [r2, g2, b2] = hexToRgb(b);
+  const t = Math.max(0, Math.min(1, amount));
+  return rgbToHex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t);
+}
+
+function luminance(hex: string) {
+  const [r, g, b] = hexToRgb(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastFg(bg: string) {
+  return luminance(bg) > 0.5 ? "#0b0b10" : "#ffffff";
+}
+
+function colorToHex(value: unknown, fallback: string): string {
+  if (typeof value === "string") {
+    const s = value.trim();
+    if (/^#[0-9a-fA-F]{6}/.test(s)) return s.slice(0, 7).toLowerCase();
+    if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+      return ("#" + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
+    }
+    return fallback;
+  }
+  if (value && typeof value === "object") {
+    const v = value as any;
+    if (typeof v.toInts === "function") {
+      try {
+        const ints = v.toInts();
+        if (Array.isArray(ints) && ints.length >= 3) return rgbToHex(ints[0], ints[1], ints[2]);
+      } catch {}
+    }
+    if (typeof v.r === "number" && typeof v.g === "number" && typeof v.b === "number") {
+      if (typeof v.a === "number" && v.a === 0) return fallback;
+      const scale = v.r <= 1 && v.g <= 1 && v.b <= 1 ? 255 : 1;
+      return rgbToHex(v.r * scale, v.g * scale, v.b * scale);
+    }
+  }
+  return fallback;
+}
+
+function ensureVibrant(hex: string, fallback: string) {
+  const [r, g, b] = hexToRgb(hex);
+  const spread = Math.max(r, g, b) - Math.min(r, g, b);
+  return spread >= 20 ? hex : fallback;
+}
+
+export function paletteFromTheme(theme: any, mode: "dark" | "light" | undefined): Palette {
+  const base = mode === "light" ? LIGHT_FALLBACK : DARK_FALLBACK;
+  const pick = (path: string[], fb: string) => {
+    let cur: any = theme;
+    for (const key of path) {
+      cur = cur?.[key];
+      if (cur === undefined) break;
+    }
+    return colorToHex(cur, fb);
+  };
+  const cat = (index: number, step: number, fb: string) => {
+    const value = colorToHex(theme?.categorical?.[index]?.[step], fb);
+    return ensureVibrant(value, fb);
+  };
+  try {
+    return {
+      text: pick(["text", "base"], base.text),
+      muted: pick(["text", "muted"], base.muted),
+      faint: pick(["text", "faint"], base.faint),
+      border: pick(["border", "base"], base.border),
+      panel: pick(["background", "raised", "base"], base.panel),
+      bg: pick(["background", "base"], base.bg),
+      success: ensureVibrant(pick(["text", "feedback", "success", "base"], base.success), base.success),
+      warning: ensureVibrant(pick(["text", "feedback", "warning", "base"], base.warning), base.warning),
+      error: ensureVibrant(pick(["text", "feedback", "error", "base"], base.error), base.error),
+      info: ensureVibrant(pick(["text", "feedback", "info", "base"], base.info), base.info),
+      accent: cat(0, 300, base.accent),
+      accent2: cat(1, 300, base.accent2),
+      accent3: cat(2, 300, base.accent3),
+      accent4: cat(3, 300, base.accent4),
+    };
+  } catch {
+    return base;
+  }
+}
+
+function swatches(p: Palette) {
+  return [p.accent, p.accent2, p.accent3, p.accent4, p.info, p.warning];
+}
+
+function swatch(p: Palette, index: number) {
+  const list = swatches(p);
+  return list[((index % list.length) + list.length) % list.length];
+}
+
+/* ------------------------------------------------------------------ */
+/* Text helpers                                                        */
+/* ------------------------------------------------------------------ */
+
+type Span = {
+  text: string;
+  fg?: string;
+  bg?: string;
+  bold?: boolean;
+  dim?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+};
+type Line = Span[];
+
+type Built = {
+  lines: Line[];
+  borderColor: string;
+  title?: string;
+  titleColor?: string;
+};
+
+function str(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function isWide(cp: number) {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff)
+  );
+}
+
+function charWidth(ch: string) {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp === 0) return 0;
+  if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  if (cp === 0xfe0f || (cp >= 0x200b && cp <= 0x200d) || (cp >= 0x0300 && cp <= 0x036f)) return 0;
+  return isWide(cp) ? 2 : 1;
+}
+
+function strWidth(text: string) {
+  let width = 0;
+  for (const ch of String(text)) width += charWidth(ch);
+  return width;
+}
+
+function truncate(text: string, max: number) {
+  if (max <= 0) return "";
+  if (strWidth(text) <= max) return text;
+  let out = "";
+  let width = 0;
+  for (const ch of text) {
+    const w = charWidth(ch);
+    if (width + w > Math.max(0, max - 1)) break;
+    out += ch;
+    width += w;
+  }
+  return out + "…";
+}
+
+function padEndW(text: string, width: number) {
+  const w = strWidth(text);
+  return w >= width ? text : text + " ".repeat(width - w);
+}
+
+function padStartW(text: string, width: number) {
+  const w = strWidth(text);
+  return w >= width ? text : " ".repeat(width - w) + text;
+}
+
+function wrapText(text: string, width: number): string[] {
+  const max = Math.max(6, Math.floor(width));
+  const result: string[] = [];
+  for (const paragraph of String(text).split(/\r?\n/)) {
+    if (!paragraph.trim()) {
+      result.push("");
+      continue;
+    }
+    const words = paragraph.split(/\s+/).filter(Boolean);
+    let line = "";
+    const flush = () => {
+      if (line) {
+        result.push(line);
+        line = "";
+      }
+    };
+    for (const word of words) {
+      if (strWidth(word) > max) {
+        flush();
+        let rest = word;
+        while (strWidth(rest) > max) {
+          let chunk = "";
+          let w = 0;
+          for (const ch of rest) {
+            const cw = charWidth(ch);
+            if (w + cw > max) break;
+            chunk += ch;
+            w += cw;
+          }
+          if (!chunk) break;
+          result.push(chunk);
+          rest = rest.slice(chunk.length);
+        }
+        line = rest;
+        continue;
+      }
+      const candidate = line ? line + " " + word : word;
+      if (strWidth(candidate) <= max) {
+        line = candidate;
+      } else {
+        flush();
+        line = word;
+      }
+    }
+    flush();
+  }
+  if (result.length === 0) result.push("");
+  return result;
+}
+
+function pushWrapped(lines: Line[], text: string, width: number, span: Omit<Span, "text">, prefix?: Span) {
+  if (!text) return;
+  const wrapped = wrapText(text, width);
+  wrapped.forEach((lineText, index) => {
+    const row: Line = [];
+    if (prefix) row.push(index === 0 ? prefix : { ...prefix, text: " ".repeat(strWidth(prefix.text)) });
+    row.push({ ...span, text: lineText });
+    lines.push(row);
+  });
+}
+
+function lineWidth(line: Line) {
+  let width = 0;
+  for (const span of line) width += strWidth(span.text);
+  return width;
+}
+
+function fillBg(line: Line, width: number, bg: string): Line {
+  const out = line.map((span) => ({ ...span, bg: span.bg ?? bg }));
+  const w = lineWidth(out);
+  if (w < width) out.push({ text: " ".repeat(width - w), bg });
+  return out;
+}
+
+function emptyLine(): Line {
+  return [];
+}
+
+function strList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((v) => str(v));
+  if (typeof value === "string") return value.split(/\r?\n/);
+  return [];
+}
+
+function parseNumeric(value: unknown, fallback = 0) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const cleaned = value.replace(/\s/g, "").replace(/,/g, ".").replace(/[^\d.+-]/g, "");
+    const num = Number(cleaned);
+    if (Number.isFinite(num)) return num;
+  }
+  return fallback;
+}
+
+function formatNumber(value: number) {
+  if (Number.isInteger(value)) return String(value);
+  return String(Math.round(value * 100) / 100);
+}
+
+/* ------------------------------------------------------------------ */
+/* StyledText bridge                                                   */
+/* ------------------------------------------------------------------ */
+
+const rgbaCache = new WeakMap<TuiLib, Map<string, any>>();
+function rgbaOf(tui: TuiLib, hex: string | undefined) {
+  if (!hex) return undefined;
+  let cache = rgbaCache.get(tui);
+  if (!cache) rgbaCache.set(tui, (cache = new Map()));
+  let color = cache.get(hex);
+  if (!color) {
+    try {
+      color = tui.RGBA.fromHex(hex);
+    } catch {
+      color = undefined;
+    }
+    cache.set(hex, color);
+  }
+  return color;
+}
+
+function toStyledText(tui: TuiLib, lines: Line[]): StyledText {
+  const chunks: any[] = [];
+  lines.forEach((line, index) => {
+    if (index > 0) chunks.push({ __isChunk: true, text: "\n" });
+    if (!line.length) {
+      chunks.push({ __isChunk: true, text: " " });
+      return;
+    }
+    let wrote = false;
+    for (const span of line) {
+      if (!span.text) continue;
+      wrote = true;
+      const attributes =
+        (span.bold ? tui.TextAttributes.BOLD : 0) |
+        (span.dim ? tui.TextAttributes.DIM : 0) |
+        (span.italic ? tui.TextAttributes.ITALIC : 0) |
+        (span.underline ? tui.TextAttributes.UNDERLINE : 0);
+      chunks.push({
+        __isChunk: true,
+        text: span.text,
+        fg: rgbaOf(tui, span.fg ?? (span.bg ? contrastFg(span.bg) : undefined)),
+        bg: rgbaOf(tui, span.bg),
+        attributes: attributes || undefined,
+      });
+    }
+    if (!wrote) chunks.push({ __isChunk: true, text: " " });
+  });
+  return new tui.StyledText(chunks as any);
+}
+
+/* ------------------------------------------------------------------ */
+/* Spec parsing                                                        */
+/* ------------------------------------------------------------------ */
+
+function parseJsonLoose(text: string): any {
+  const trimmed = text.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch (firstError) {
+    const cleaned = trimmed
+      .replace(/^\uFEFF/, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/,\s*([}\]])/g, "$1");
+    try {
+      return JSON.parse(cleaned);
+    } catch {
+      throw firstError;
+    }
+  }
+}
+
+function isClosed(token: { text?: string; raw?: string }) {
+  const raw = (token.raw ?? "").trimEnd();
+  if (!raw) return true;
+  const lines = raw.split("\n");
+  const open = /^\s*(`{3,}|~{3,})/.exec(lines[0])?.[1];
+  if (!open) return true;
+  return lines.length >= 2 && new RegExp(`^\\s*${open[0]}{${open.length},}\\s*$`).test(lines[lines.length - 1]);
+}
+
+const TYPE_ALIASES: Record<string, string> = {
+  kpi: "stats",
+  kpis: "stats",
+  metrics: "stats",
+  metric: "stats",
+  tiles: "dashboard",
+  tile: "dashboard",
+  board: "dashboard",
+  bar: "bars",
+  progress: "bars",
+  note: "callout",
+  alert: "callout",
+  banner: "callout",
+  info: "callout",
+  warning: "callout",
+  list: "steps",
+  timeline: "steps",
+  checklist: "steps",
+  options: "choices",
+  choice: "choices",
+  question: "choices",
+  kv: "card",
+  summary: "card",
+  text: "card",
+  chart: "line",
+  graph: "line",
+  area: "line",
+  sparkline: "spark",
+  heat: "heatmap",
+  matrix: "heatmap",
+  tags: "badges",
+  pills: "badges",
+  patch: "diff",
+  changes: "diff",
+  mindmap: "tree",
+  mind: "tree",
+  hierarchy: "tree",
+  outline: "tree",
+  taxonomy: "tree",
+  flowchart: "flow",
+  pipeline: "flow",
+  process: "flow",
+  seq: "sequence",
+  sequencediagram: "sequence",
+  uml: "sequence",
+};
+
+function normalizeSpec(parsed: any): any {
+  if (Array.isArray(parsed)) {
+    const first = parsed[0];
+    if (typeof first === "number") return { type: "line", data: parsed };
+    if (first && typeof first === "object" && ("label" in first || "value" in first)) {
+      return { type: "stats", items: parsed };
+    }
+    return { type: "steps", items: parsed };
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("expected a JSON object");
+  }
+  const spec: any = { ...parsed };
+  let type = typeof spec.type === "string" ? spec.type.trim().toLowerCase() : "";
+  type = TYPE_ALIASES[type] ?? type;
+  if (!type) {
+    if (Array.isArray(spec.columns) && Array.isArray(spec.rows)) type = "table";
+    else if (Array.isArray(spec.options)) type = "choices";
+    else if (spec.root || spec.tree) type = "tree";
+    else if (Array.isArray(spec.participants) || Array.isArray(spec.messages)) type = "sequence";
+    else if (Array.isArray(spec.steps)) type = "flow";
+    else if (Array.isArray(spec.series) || Array.isArray(spec.data)) type = "line";
+    else if (Array.isArray(spec.rows) && Array.isArray(spec.rows[0])) type = "heatmap";
+    else if (Array.isArray(spec.items) && spec.items.length > 0) {
+      const first = spec.items[0];
+      if (first && typeof first === "object") {
+        if ("value" in first && !("status" in first) && !("text" in first)) type = "stats";
+        else if ("status" in first || "text" in first) type = "steps";
+        else type = "stats";
+      } else {
+        type = "steps";
+      }
+    } else if (spec.tone && (spec.text !== undefined || spec.message !== undefined)) type = "callout";
+    else type = "card";
+  }
+  spec.type = type;
+  return spec;
+}
+
+function toneColor(tone: unknown, p: Palette) {
+  const t = String(tone ?? "").toLowerCase();
+  if (t === "success" || t === "good" || t === "ok") return p.success;
+  if (t === "warning" || t === "warn") return p.warning;
+  if (t === "danger" || t === "error" || t === "risk") return p.error;
+  if (t === "info" || t === "note") return p.info;
+  if (t === "accent" || t === "brand") return p.accent;
+  if (t === "accent2" || t === "purple") return p.accent2;
+  if (t === "accent3" || t === "cyan" || t === "teal") return p.accent3;
+  if (t === "accent4" || t === "pink") return p.accent4;
+  return p.info;
+}
+
+function deltaColor(delta: string, p: Palette) {
+  const value = delta.trim();
+  if (/^[+▲↑]/.test(value)) return p.success;
+  if (/^[-−▼↓]/.test(value)) return p.error;
+  return p.muted;
+}
+
+function titleOf(spec: any, glyph = "✦") {
+  const title = str(spec.title ?? spec.header).trim();
+  return title ? ` ${glyph} ${title} ` : undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* Widget builders                                                     */
+/* ------------------------------------------------------------------ */
+
+function buildCard(spec: any, inner: number, p: Palette): Built {
+  const lines: Line[] = [];
+  const color = toneColor(spec.tone ?? "accent", p);
+  const subtitle = str(spec.subtitle).trim();
+  const body = str(spec.body ?? spec.text ?? spec.message).trim();
+  if (subtitle) pushWrapped(lines, subtitle, inner, { fg: p.muted, italic: true });
+  if (body) {
+    if (lines.length) lines.push(emptyLine());
+    pushWrapped(lines, body, inner, { fg: p.text });
+  }
+  const items = Array.isArray(spec.items) ? spec.items : [];
+  if (items.length) {
+    if (lines.length) lines.push(emptyLine());
+    for (const item of items) {
+      if (typeof item === "string") {
+        pushWrapped(lines, item, inner - 2, { fg: p.text }, { text: "▸ ", fg: color, bold: true });
+        continue;
+      }
+      if (!item || typeof item !== "object") continue;
+      const label = str(item.label ?? item.key ?? item.title ?? item.name).trim();
+      const value = item.value ?? item.text ?? "";
+      if (!label) {
+        pushWrapped(lines, str(value), inner, { fg: p.text });
+        continue;
+      }
+      const labelW = Math.max(8, Math.min(24, Math.max(strWidth(label), Math.floor(inner * 0.34))));
+      const safeLabelW = Math.min(labelW, Math.max(8, inner - 10));
+      const valText = str(value);
+      const valWidth = Math.max(8, inner - safeLabelW - 4);
+      const wrappedVal = wrapText(valText, valWidth);
+      if (wrappedVal.length === 0) wrappedVal.push("");
+      wrappedVal.forEach((vl, vi) => {
+        if (vi === 0) {
+          const row: Line = [
+            { text: "▸ ", fg: color, bold: true },
+            { text: padEndW(truncate(label, safeLabelW - 2), safeLabelW - 2), fg: p.muted },
+            { text: "  ", fg: p.muted },
+          ];
+          if (vl) row.push({ text: vl, fg: p.text, bold: item.emphasize === true });
+          lines.push(row);
+        } else {
+          lines.push([{ text: " ".repeat(safeLabelW + 2) }, { text: vl, fg: p.text }]);
+        }
+      });
+    }
+  }
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (footer) {
+    if (lines.length) lines.push(emptyLine());
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  }
+  if (!lines.length) lines.push([{ text: "(пусто)", fg: p.faint, italic: true }]);
+  return { lines, borderColor: color, title: titleOf(spec), titleColor: color };
+}
+
+function buildCallout(spec: any, inner: number, p: Palette): Built {
+  const tone = String(spec.tone ?? "info").toLowerCase();
+  const color = toneColor(tone, p);
+  const bg = mix(p.panel, color, 0.82);
+  const icon = /success|good|ok/.test(tone) ? "✓" : /warning|warn/.test(tone) ? "▲" : /danger|error|risk/.test(tone) ? "✗" : "i";
+  const title = str(spec.title).trim();
+  const text = str(spec.text ?? spec.body ?? spec.message ?? spec.description).trim();
+  const content: Line[] = [];
+  if (text) {
+    pushWrapped(content, text, inner - 4, { fg: p.text }, { text: "  " });
+  } else if (!title) {
+    content.push([{ text: "  ", fg: p.text }]);
+  } else {
+    pushWrapped(content, title, inner - 4, { fg: color, bold: true }, { text: icon + " ", fg: color, bold: true });
+  }
+  const lines = content.map((line) => {
+    const row: Line = [
+      { text: "  ", bg: color },
+      { text: " ", bg },
+      ...line.map((span) => ({ ...span, bg: span.bg ?? bg })),
+    ];
+    return fillBg(row, inner, bg);
+  });
+  return {
+    lines,
+    borderColor: color,
+    title: title ? ` ${icon} ${title} ` : ` ${icon} ${tone === "info" ? "info" : tone} `,
+    titleColor: color,
+  };
+}
+
+type TileItem = {
+  label: string;
+  value: string;
+  delta: string;
+  hint: string;
+  spark: number[];
+};
+
+function normalizeTileItems(spec: any): TileItem[] {
+  const items: any[] = Array.isArray(spec.items) ? spec.items : [];
+  return items.map((raw) => {
+    const item = raw && typeof raw === "object" ? raw : { value: raw };
+    const sparkSource = item.spark ?? item.trend ?? item.values ?? item.history;
+    const spark = Array.isArray(sparkSource) ? sparkSource.map((v: unknown) => parseNumeric(v, NaN)).filter((v: number) => Number.isFinite(v)) : [];
+    return {
+      label: str(item.label ?? item.title ?? item.name).trim() || "—",
+      value: str(item.value ?? item.amount ?? item.count ?? item.metric).trim() || "—",
+      delta: str(item.delta ?? item.change).trim(),
+      hint: str(item.hint ?? item.note ?? item.description).trim(),
+      spark,
+    };
+  });
+}
+
+const SPARK_CHARS = "▁▂▃▄▅▆▇█";
+
+function sparkText(values: number[], maxWidth: number): string {
+  if (!values.length) return "";
+  let data = values;
+  if (data.length > maxWidth) {
+    const sampled: number[] = [];
+    for (let i = 0; i < maxWidth; i++) sampled.push(data[Math.round((i * (data.length - 1)) / Math.max(1, maxWidth - 1))]);
+    data = sampled;
+  }
+  const min = Math.min(...data);
+  const max = Math.max(...data);
+  const span = max - min || 1;
+  return data
+    .map((v) => SPARK_CHARS[Math.max(0, Math.min(SPARK_CHARS.length - 1, Math.round(((v - min) / span) * (SPARK_CHARS.length - 1))))])
+    .join("");
+}
+
+function buildTiles(spec: any, inner: number, p: Palette): Built {
+  const items = normalizeTileItems(spec);
+  if (!items.length) {
+    return { lines: [[{ text: "(нет метрик)", fg: p.faint, italic: true }]], borderColor: p.accent2, title: titleOf(spec, "▦"), titleColor: p.accent2 };
+  }
+  const requestedCols = parseNumeric(spec.columns, 0);
+  const autoCols = Math.max(1, Math.min(3, Math.floor((inner + 1) / 26)));
+  const cols = requestedCols > 0 ? Math.max(1, Math.min(4, Math.floor(requestedCols))) : Math.min(items.length, autoCols);
+  const gap = 1;
+  const tileW = Math.max(10, Math.floor((inner - gap * (cols - 1)) / cols));
+  const colorFor = (index: number) => swatch(p, index);
+
+  const tileLines = items.map((item, index) => {
+    const color = colorFor(index);
+    const bg = mix(p.panel, color, 0.8);
+    const fg = contrastFg(bg);
+    const content: Line[] = [];
+    content.push([{ text: " " + truncate(item.label, tileW - 2), fg, bold: true }]);
+    const valueText = truncate(item.value, Math.max(4, tileW - 2));
+    const valueRow: Line = [{ text: " " + valueText, fg, bold: true }];
+    if (item.delta) {
+      const used = 1 + strWidth(valueText) + 2;
+      const room = tileW - used - 1;
+      if (room >= 4) {
+        const deltaText = truncate(item.delta, room);
+        valueRow.push({ text: "  " }, { text: deltaText, fg: deltaColor(item.delta, p), bold: true });
+      }
+    }
+    content.push(valueRow);
+    if (item.spark.length) {
+      content.push([{ text: " " + sparkText(item.spark, Math.max(3, tileW - 2)), fg: color, bold: true }]);
+    }
+    if (item.hint) {
+      const hintLines = wrapText(item.hint, Math.max(4, tileW - 2));
+      hintLines.slice(0, 2).forEach((h) => content.push([{ text: " " + h, fg, dim: true }]));
+    }
+    return content.map((line) => fillBg([...line].map((s) => ({ ...s, bg })), tileW, bg));
+  });
+
+  const rowHeight = Math.max(...tileLines.map((t) => t.length));
+  const lines: Line[] = [];
+  for (let start = 0; start < items.length; start += cols) {
+    const rowTiles = tileLines.slice(start, start + cols);
+    for (let lineIndex = 0; lineIndex < rowHeight; lineIndex++) {
+      const out: Line = [];
+      rowTiles.forEach((tile, tileIndex) => {
+        if (tileIndex > 0) out.push({ text: " ".repeat(gap) });
+        const tileLine = tile[lineIndex];
+        if (tileLine) out.push(...tileLine);
+        else {
+          const bg = mix(p.panel, colorFor(start + tileIndex), 0.8);
+          out.push({ text: " ".repeat(tileW), bg });
+        }
+      });
+      lines.push(out);
+    }
+    if (start + cols < items.length) lines.push(emptyLine());
+  }
+
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (footer) {
+    lines.push(emptyLine());
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  }
+  return {
+    lines,
+    borderColor: p.accent2,
+    title: titleOf(spec, spec.type === "dashboard" ? "▦" : "◉"),
+    titleColor: p.accent2,
+  };
+}
+
+function buildStats(spec: any, inner: number, p: Palette): Built {
+  return buildTiles(spec, inner, p);
+}
+
+function buildTable(spec: any, inner: number, p: Palette): Built {
+  let columns: string[] = Array.isArray(spec.columns) ? spec.columns.map((c: any) => str(c)) : [];
+  const rawRows: any[] = Array.isArray(spec.rows) ? spec.rows : [];
+  if (!columns.length && rawRows.length > 0 && rawRows[0] && typeof rawRows[0] === "object" && !Array.isArray(rawRows[0])) {
+    columns = Object.keys(rawRows[0]);
+  }
+  let rows: string[][] = rawRows.map((row: any) => {
+    if (Array.isArray(row)) return columns.map((_, i) => str(row[i] ?? ""));
+    if (row && typeof row === "object") return columns.map((c) => str(row[c] ?? ""));
+    return [str(row)];
+  });
+  if (!columns.length) {
+    const maxCols = rows.reduce((m, r) => Math.max(m, r.length), 0);
+    columns = Array.from({ length: maxCols }, (_, i) => `col ${i + 1}`);
+    rows = rows.map((r) => columns.map((_, i) => r[i] ?? ""));
+  }
+  if (!columns.length) {
+    return { lines: [[{ text: "(пустая таблица)", fg: p.faint, italic: true }]], borderColor: p.accent3, title: titleOf(spec, "▦"), titleColor: p.accent3 };
+  }
+
+  const n = columns.length;
+  const sep = " │ ";
+  const sepW = 3;
+  const available = Math.max(n * 2, inner - sepW * (n - 1));
+  const widths = columns.map((col, i) => {
+    let w = strWidth(col);
+    for (const row of rows) w = Math.max(w, strWidth(row[i] ?? ""));
+    return Math.max(1, Math.min(40, w));
+  });
+  const captionText = str(spec.caption ?? spec.footer).trim();
+  const naturalSum = widths.reduce((a, b) => a + b, 0) + sepW * (n - 1);
+
+  if (n === 1 || naturalSum > inner) {
+    const lines: Line[] = [];
+    if (n === 1) {
+      for (const row of rows) {
+        pushWrapped(lines, row[0] ?? "", inner - 2, { fg: p.text }, { text: "• ", fg: p.accent3 });
+      }
+    } else {
+      rows.forEach((row, rowIndex) => {
+        const head = (row[0] ?? "").trim() || "—";
+        pushWrapped(lines, head, inner - 2, { fg: p.text, bold: true }, { text: "▸ ", fg: p.accent3 });
+        for (let i = 1; i < n; i++) {
+          const label = columns[i];
+          const value = (row[i] ?? "").trim() || "—";
+          const safeLabelW = Math.max(8, Math.min(24, Math.min(strWidth(label), Math.floor(inner * 0.34))));
+          const valueWidth = Math.max(6, inner - safeLabelW - 4);
+          const wrapped = wrapText(value, valueWidth);
+          wrapped.forEach((vl, vi) => {
+            if (vi === 0) {
+              lines.push([
+                { text: "  " },
+                { text: padEndW(truncate(label, safeLabelW), safeLabelW), fg: p.accent3, bold: true },
+                { text: "  ", fg: p.muted },
+                { text: vl, fg: p.text },
+              ]);
+            } else {
+              lines.push([{ text: " ".repeat(safeLabelW + 4) }, { text: vl, fg: p.text }]);
+            }
+          });
+        }
+        if (rowIndex < rows.length - 1) lines.push(emptyLine());
+      });
+    }
+    if (captionText) {
+      lines.push(emptyLine());
+      pushWrapped(lines, captionText, inner, { fg: p.muted, italic: true });
+    }
+    if (!lines.length) lines.push([{ text: "(пустая таблица)", fg: p.faint, italic: true }]);
+    return { lines, borderColor: p.accent3, title: titleOf(spec, "▦"), titleColor: p.accent3 };
+  }
+
+  while (widths.reduce((a, b) => a + b, 0) > available) {
+    let idx = -1;
+    let max = 0;
+    widths.forEach((w, i) => {
+      if (w > 1 && w > max) {
+        max = w;
+        idx = i;
+      }
+    });
+    if (idx === -1) break;
+    widths[idx]--;
+  }
+
+  const numeric = columns.map((_, i) => {
+    const cells = rows.map((r) => r[i] ?? "").filter((c) => c.trim().length > 0);
+    return cells.length > 0 && cells.every(isNumericCell);
+  });
+
+  const lines: Line[] = [];
+  const ruleWidth = Math.max(1, Math.min(inner, widths.reduce((a, b) => a + b, 0) + sepW * (n - 1)));
+  const headerBg = mix(p.panel, p.accent3, 0.8);
+  const headerRow: Line = [];
+  columns.forEach((col, i) => {
+    if (i > 0) headerRow.push({ text: sep, fg: contrastFg(headerBg), bg: headerBg, bold: true });
+    const cell = padEndW(truncate(col, widths[i]), widths[i]);
+    headerRow.push({ text: cell, fg: contrastFg(headerBg), bg: headerBg, bold: true });
+  });
+  lines.push(headerRow);
+
+  lines.push([{ text: "─".repeat(ruleWidth), fg: p.accent3, dim: true }]);
+
+  rows.forEach((row, rowIndex) => {
+    const rowBg = rowIndex % 2 === 1 ? mix(p.panel, p.accent3, 0.92) : mix(p.panel, p.accent3, 0.96);
+    const line: Line = [];
+    columns.forEach((_, i) => {
+      if (i > 0) line.push({ text: sep, fg: p.faint, bg: rowBg, dim: true });
+      const raw = row[i] ?? "";
+      const fitted = numeric[i]
+        ? padStartW(truncate(raw, widths[i]), widths[i])
+        : padEndW(truncate(raw, widths[i]), widths[i]);
+      line.push({ text: fitted, fg: p.text, bg: rowBg });
+    });
+    lines.push(fillBg(line, ruleWidth, rowBg));
+  });
+
+  if (captionText) {
+    lines.push(emptyLine());
+    pushWrapped(lines, captionText, inner, { fg: p.muted, italic: true });
+  }
+  return { lines, borderColor: p.accent3, title: titleOf(spec, "▦"), titleColor: p.accent3 };
+}
+
+function isNumericCell(text: string) {
+  const t = text.trim();
+  if (!t) return false;
+  return /^[-+−]?[\d\s\u00a0.,]+%?$/.test(t) || /^[-+−]?[€$₽¥]?\s?[\d\s\u00a0.,]+%?$/.test(t);
+}
+
+function buildChoices(spec: any, inner: number, p: Palette): Built {
+  const lines: Line[] = [];
+  const accent = p.accent2;
+  const description = str(spec.description ?? spec.prompt ?? spec.subtitle).trim();
+  if (description) {
+    pushWrapped(lines, description, inner, { fg: p.muted });
+    lines.push(emptyLine());
+  }
+  const options: any[] = Array.isArray(spec.options) ? spec.options : Array.isArray(spec.items) ? spec.items : [];
+  options.forEach((raw, index) => {
+    const option = raw && typeof raw === "object" ? raw : { label: str(raw) };
+    const label = str(option.label ?? option.title ?? option.value ?? `Вариант ${index + 1}`).trim();
+    const descText = str(option.description ?? option.text ?? option.hint).trim();
+    const endorsed = option.recommended === true || option.best === true;
+    const badgeText = endorsed ? "★ рекомендую" : str(option.badge).trim();
+    const badgeBg = endorsed ? accent : p.accent3;
+    const numberText = ` ${index + 1} `;
+    const reserve = strWidth(numberText) + 1 + (badgeText ? strWidth(badgeText) + 2 + 2 : 0);
+    const labelText = truncate(label, Math.max(4, inner - reserve));
+    const head: Line = [
+      { text: numberText, bg: accent, fg: contrastFg(accent), bold: true },
+      { text: " " },
+      { text: labelText, fg: p.text, bold: true },
+    ];
+    if (badgeText) {
+      head.push({ text: "  " }, { text: " " + badgeText + " ", bg: badgeBg, fg: contrastFg(badgeBg), bold: true });
+    }
+    lines.push(head);
+    if (descText) {
+      pushWrapped(lines, descText, inner - 4, { fg: p.muted }, { text: "    " });
+    }
+    if (index < options.length - 1) lines.push(emptyLine());
+  });
+  if (!lines.length) lines.push([{ text: "(нет вариантов)", fg: p.faint, italic: true }]);
+  return { lines, borderColor: accent, title: titleOf(spec, "◈"), titleColor: accent };
+}
+
+function buildSteps(spec: any, inner: number, p: Palette): Built {
+  const lines: Line[] = [];
+  const items: any[] = Array.isArray(spec.items) ? spec.items : Array.isArray(spec.steps) ? spec.steps : [];
+  items.forEach((raw, index) => {
+    const item = raw && typeof raw === "object" ? raw : { title: str(raw) };
+    const title = str(item.title ?? item.label ?? item.name ?? item.text ?? "").trim();
+    const text = str(item.text ?? item.description ?? item.detail ?? item.hint ?? "").trim();
+    const status = String(item.status ?? item.state ?? "").toLowerCase();
+    const isDone = /done|complete|success|ok|finished/.test(status);
+    const isActive = /active|current|progress|doing|in_progress|running/.test(status);
+    const isError = /error|fail|blocked|cancel/.test(status);
+    const symbol = isDone ? "✓" : isActive ? "●" : isError ? "✗" : "○";
+    const color = isDone ? p.success : isActive ? p.accent : isError ? p.error : p.muted;
+    if (title) {
+      const wrappedTitle = wrapText(title, Math.max(4, inner - 4));
+      wrappedTitle.forEach((l, i) => {
+        if (i === 0) {
+          lines.push([
+            { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true },
+            { text: " " },
+            { text: l, fg: isDone ? p.muted : p.text, bold: true },
+          ]);
+        } else {
+          lines.push([{ text: "   " }, { text: l, fg: isDone ? p.muted : p.text, bold: true }]);
+        }
+      });
+      if (text) pushWrapped(lines, text, inner - 6, { fg: p.muted }, { text: "    " });
+    } else if (text) {
+      pushWrapped(lines, text, inner - 4, { fg: p.text }, { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true });
+    }
+    if (text && index < items.length - 1) lines.push(emptyLine());
+  });
+  if (!lines.length) lines.push([{ text: "(пусто)", fg: p.faint, italic: true }]);
+  return { lines, borderColor: p.accent, title: titleOf(spec, "▸"), titleColor: p.accent };
+}
+
+function buildBars(spec: any, inner: number, p: Palette): Built {
+  const unit = str(spec.unit ?? spec.suffix).trim();
+  const rawItems: any[] = Array.isArray(spec.items)
+    ? spec.items
+    : Array.isArray(spec.data)
+      ? spec.data
+      : spec.data && typeof spec.data === "object"
+        ? Object.entries(spec.data).map(([label, value]) => ({ label, value }))
+        : [];
+  const items = rawItems
+    .map((raw) => {
+      if (raw && typeof raw === "object") {
+        return {
+          label: str(raw.label ?? raw.title ?? raw.name ?? raw.key).trim() || "—",
+          value: parseNumeric(raw.value ?? raw.amount ?? raw.count, 0),
+          max: raw.max !== undefined ? parseNumeric(raw.max, 0) : undefined,
+          display: str(raw.display ?? raw.labelValue).trim(),
+          hint: str(raw.hint ?? raw.note ?? raw.description).trim(),
+        };
+      }
+      return { label: str(raw), value: 0, max: undefined, display: "", hint: "" };
+    })
+    .filter(Boolean);
+
+  if (!items.length) {
+    return { lines: [[{ text: "(нет данных)", fg: p.faint, italic: true }]], borderColor: p.accent, title: titleOf(spec, "▥"), titleColor: p.accent };
+  }
+
+  const specMax = parseNumeric(spec.max, 0);
+  const overallMax =
+    specMax > 0
+      ? specMax
+      : unit === "%"
+        ? Math.max(100, ...items.map((it) => (it.max && it.max > 0 ? it.max : it.value)))
+        : Math.max(...items.map((it) => (it.max && it.max > 0 ? it.max : it.value)), 1);
+  const labelW = Math.min(Math.max(4, ...items.map((it) => strWidth(it.label))), Math.max(8, Math.floor(inner * 0.38)));
+  const valueTexts = items.map((it) => (it.display ? it.display : `${formatNumber(it.value)}${unit}`));
+  const valueW = Math.min(Math.max(3, ...valueTexts.map(strWidth)), Math.max(8, Math.floor(inner * 0.28)));
+  let barW = inner - labelW - 2 - valueW - 2;
+  if (barW < 6) barW = 6;
+
+  const lines: Line[] = [];
+  items.forEach((it, index) => {
+    const color = swatch(p, index);
+    const max = it.max && it.max > 0 ? it.max : overallMax;
+    const ratio = max > 0 ? Math.max(0, Math.min(1, it.value / max)) : 0;
+    const filled = Math.round(ratio * barW);
+    const labelText = padEndW(truncate(it.label, labelW), labelW);
+    const valueText = padStartW(truncate(valueTexts[index], valueW), valueW);
+    lines.push([
+      { text: labelText, fg: p.text },
+      { text: "  " },
+      { text: "█".repeat(filled), fg: color, bold: true },
+      { text: "░".repeat(Math.max(0, barW - filled)), fg: mix(p.bg, color, 0.28), dim: true },
+      { text: "  " },
+      { text: valueText, fg: color, bold: true },
+    ]);
+    if (it.hint) pushWrapped(lines, it.hint, Math.max(8, inner - labelW - 2), { fg: p.faint }, { text: " ".repeat(labelW + 2) });
+  });
+
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (footer) {
+    lines.push(emptyLine());
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  }
+  return { lines, borderColor: p.accent, title: titleOf(spec, "▥"), titleColor: p.accent };
+}
+
+function buildBadges(spec: any, inner: number, p: Palette): Built {
+  const rawItems: any[] = Array.isArray(spec.items) ? spec.items : Array.isArray(spec.badges) ? spec.badges : [];
+  const pills: Array<{ text: string; color: string }> = rawItems.map((raw, index) => {
+    const item = raw && typeof raw === "object" ? raw : { label: str(raw) };
+    const label = str(item.label ?? item.name ?? item.title ?? item.value ?? "").trim() || "—";
+    const value = str(item.value).trim();
+    return { text: value && value !== label ? `${label}: ${value}` : label, color: swatch(p, index) };
+  });
+  const lines: Line[] = [];
+  let current: Line = [];
+  let used = 0;
+  for (const pill of pills) {
+    const label = " " + truncate(pill.text, Math.max(4, inner - 2)) + " ";
+    const w = strWidth(label);
+    if (used > 0 && used + 2 + w > inner) {
+      lines.push(current);
+      current = [];
+      used = 0;
+    }
+    if (used > 0) {
+      current.push({ text: "  " });
+      used += 2;
+    }
+    current.push({ text: label, bg: pill.color, fg: contrastFg(pill.color), bold: true });
+    used += w;
+  }
+  if (current.length) lines.push(current);
+  if (!lines.length) lines.push([{ text: "(нет тегов)", fg: p.faint, italic: true }]);
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (footer) {
+    lines.push(emptyLine());
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  }
+  return { lines, borderColor: p.accent2, title: titleOf(spec, "❖"), titleColor: p.accent2 };
+}
+
+function buildSpark(spec: any, inner: number, p: Palette): Built {
+  const values: number[] = (Array.isArray(spec.data) ? spec.data : Array.isArray(spec.values) ? spec.values : [])
+    .map((v: unknown) => parseNumeric(v, NaN))
+    .filter((v: number) => Number.isFinite(v));
+  const color = toneColor(spec.tone ?? "accent", p);
+  if (!values.length) {
+    return { lines: [[{ text: "(нет данных)", fg: p.faint, italic: true }]], borderColor: color, title: titleOf(spec, "∿"), titleColor: color };
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const last = values[values.length - 1];
+  const first = values[0];
+  const change = first !== 0 ? ((last - first) / Math.abs(first)) * 100 : 0;
+  const lines: Line[] = [];
+  lines.push([
+    { text: " " + sparkText(values, Math.max(4, inner - 2)), fg: color, bold: true },
+  ]);
+  const sub: Line = [
+    { text: ` мин ${formatNumber(min)}  ·  макс ${formatNumber(max)}  ·  сейчас ${formatNumber(last)}`, fg: p.text, bold: true },
+  ];
+  if (Number.isFinite(change) && first !== 0) {
+    const sign = change >= 0 ? "+" : "";
+    sub.push({ text: `  ${sign}${change.toFixed(1)}%`, fg: change >= 0 ? p.success : p.error, bold: true });
+  }
+  lines.push(sub);
+  return { lines, borderColor: color, title: titleOf(spec, "∿"), titleColor: color };
+}
+
+function buildLineChart(spec: any, inner: number, p: Palette): Built {
+  const rawSeries = Array.isArray(spec.series)
+    ? spec.series
+    : spec.data !== undefined || spec.values !== undefined
+      ? [{ name: str(spec.name ?? spec.label ?? "value"), data: spec.data ?? spec.values }]
+      : [];
+  let labels: string[] = Array.isArray(spec.labels) ? spec.labels.map((l: unknown) => str(l)) : [];
+  const series = rawSeries
+    .map((s: any) => {
+      const obj = Array.isArray(s) ? { data: s } : s && typeof s === "object" ? s : { data: [s] };
+      const rawData: any[] = Array.isArray(obj.data) ? obj.data : Array.isArray(obj.values) ? obj.values : [];
+      const points: Array<{ x: number; y: number }> = [];
+      rawData.forEach((item, index) => {
+        if (Array.isArray(item) && item.length >= 2) {
+          const y = parseNumeric(item[1], NaN);
+          if (Number.isFinite(y)) {
+            points.push({ x: index, y });
+            if (!labels[index] && (typeof item[0] === "string" || typeof item[0] === "number")) labels[index] = str(item[0]);
+          }
+        } else if (item && typeof item === "object") {
+          const y = parseNumeric(item.y ?? item.value, NaN);
+          if (Number.isFinite(y)) points.push({ x: index, y });
+        } else {
+          const y = parseNumeric(item, NaN);
+          if (Number.isFinite(y)) points.push({ x: index, y });
+        }
+      });
+      return { name: str(obj.name ?? obj.label ?? "value"), points, color: str(obj.color) };
+    })
+    .filter((s: any) => s.points.length > 0);
+
+  const accent = p.accent2;
+  if (!series.length) {
+    return { lines: [[{ text: "(нет данных для графика)", fg: p.faint, italic: true }]], borderColor: accent, title: titleOf(spec, "∿"), titleColor: accent };
+  }
+
+  const chartH = Math.max(4, Math.min(14, Math.floor(parseNumeric(spec.height, 7))));
+  const axisW = 6;
+  const chartW = Math.max(10, inner - axisW - 2);
+  const dotsW = chartW * 2;
+  const dotsH = chartH * 4;
+  const padDots = 1;
+
+  const allY = series.flatMap((s: any) => s.points.map((pt: any) => pt.y));
+  const allX = series.flatMap((s: any) => s.points.map((pt: any) => pt.x));
+  let yMin = spec.yMin !== undefined ? parseNumeric(spec.yMin, Math.min(...allY)) : Math.min(...allY);
+  let yMax = spec.yMax !== undefined ? parseNumeric(spec.yMax, Math.max(...allY)) : Math.max(...allY);
+  if (yMax === yMin) {
+    yMax += Math.abs(yMax || 1);
+    yMin -= Math.abs(yMin || 1);
+  } else {
+    const pad = (yMax - yMin) * 0.06;
+    yMin -= pad;
+    yMax += pad;
+  }
+  const xMin = Math.min(...allX);
+  const xMax = Math.max(...allX);
+
+  const cells = Array.from({ length: chartH }, () => new Int32Array(chartW));
+  const owners = Array.from({ length: chartH }, () => new Int8Array(chartW).fill(-1));
+  const xMap = (x: number) => {
+    if (xMax === xMin) return Math.round((dotsW - 1) / 2);
+    return Math.round(((x - xMin) / (xMax - xMin)) * (dotsW - 1 - padDots * 2) + padDots);
+  };
+  const yMap = (y: number) => {
+    const ratio = (y - yMin) / (yMax - yMin);
+    return Math.round((1 - ratio) * (dotsH - 1 - padDots * 2) + padDots);
+  };
+  const setDot = (dx: number, dy: number, owner: number) => {
+    dx = Math.max(0, Math.min(dotsW - 1, dx));
+    dy = Math.max(0, Math.min(dotsH - 1, dy));
+    const cx = Math.floor(dx / 2);
+    const cy = Math.floor(dy / 4);
+    const subX = dx % 2;
+    const subY = dy % 4;
+    const bits = subX === 0 ? [0x01, 0x02, 0x04, 0x40] : [0x08, 0x10, 0x20, 0x80];
+    cells[cy][cx] |= bits[subY];
+    owners[cy][cx] = owner;
+  };
+  const seriesColors = swatches(p);
+  series.forEach((s: any, seriesIndex: number) => {
+    const color = /^#[0-9a-fA-F]{6}$/.test(s.color) ? s.color : seriesColors[seriesIndex % seriesColors.length];
+    s.resolvedColor = color;
+    let prev: { x: number; y: number } | undefined;
+    for (const point of s.points) {
+      const dot = { x: xMap(point.x), y: yMap(point.y) };
+      if (!prev) {
+        setDot(dot.x, dot.y, seriesIndex);
+      } else {
+        const steps = Math.max(1, Math.max(Math.abs(dot.x - prev.x), Math.abs(dot.y - prev.y)));
+        for (let step = 0; step <= steps; step++) {
+          const t = step / steps;
+          setDot(Math.round(prev.x + (dot.x - prev.x) * t), Math.round(prev.y + (dot.y - prev.y) * t), seriesIndex);
+        }
+      }
+      prev = dot;
+    }
+  });
+
+  const unit = str(spec.unit ?? "").trim();
+  const yLabel = (value: number) => {
+    const abs = Math.abs(value);
+    const text = abs >= 1000 ? formatNumber(Math.round(value)) : formatNumber(Math.round(value * 10) / 10);
+    return truncate(text + unit, axisW - 1);
+  };
+  const lines: Line[] = [];
+  const midValue = (yMin + yMax) / 2;
+  for (let row = 0; row < chartH; row++) {
+    let left = "";
+    if (row === 0) left = yLabel(yMax);
+    else if (row === Math.floor(chartH / 2)) left = yLabel(midValue);
+    else if (row === chartH - 1) left = yLabel(yMin);
+    const line: Line = [
+      { text: padStartW(left, axisW), fg: p.faint },
+      { text: " │ ", fg: p.border, dim: true },
+    ];
+    let runText = "";
+    let runColor: string | undefined;
+    const flush = () => {
+      if (!runText) return;
+      line.push({ text: runText, fg: runColor, bold: true });
+      runText = "";
+      runColor = undefined;
+    };
+    for (let col = 0; col < chartW; col++) {
+      const code = cells[row][col];
+      const owner = owners[row][col];
+      const ch = code ? String.fromCharCode(0x2800 + code) : " ";
+      const color = code && owner >= 0 ? (series[owner] as any).resolvedColor ?? p.text : undefined;
+      if (color !== runColor) {
+        flush();
+        runColor = color;
+      }
+      runText += ch;
+    }
+    flush();
+    lines.push(line);
+  }
+  lines.push([{ text: " ".repeat(axisW) + " └" + "─".repeat(chartW), fg: p.border, dim: true }]);
+
+  const xLabelTexts = labels.filter((l) => l.trim().length > 0);
+  let xAxisLine = "";
+  if (xLabelTexts.length >= 2) {
+    const left = truncate(xLabelTexts[0], Math.floor(chartW / 3));
+    const right = truncate(xLabelTexts[xLabelTexts.length - 1], Math.floor(chartW / 3));
+    const space = Math.max(1, chartW - strWidth(left) - strWidth(right));
+    xAxisLine = left + " ".repeat(space) + right;
+  } else if (xLabelTexts.length === 1) {
+    xAxisLine = truncate(xLabelTexts[0], chartW);
+  }
+  if (xAxisLine) lines.push([{ text: " ".repeat(axisW + 1) + xAxisLine, fg: p.faint }]);
+
+  const legend: Line = [];
+  series.forEach((s: any, index: number) => {
+    const color = s.resolvedColor ?? swatches(p)[index % swatches(p).length];
+    const lastPoint = s.points[s.points.length - 1];
+    const label = `${s.name || "series"} ${formatNumber(Math.round(lastPoint.y * 10) / 10)}${unit}`;
+    if (index > 0) legend.push({ text: "   " });
+    legend.push({ text: "● ", fg: color, bold: true }, { text: truncate(label, Math.max(6, Math.floor(inner / Math.max(2, series.length)) - 4)), fg: p.text });
+    if (index > 0 && index < series.length - 1) legend.push({ text: "  " });
+  });
+  if (legend.length) {
+    lines.push(emptyLine());
+    lines.push(legend);
+  }
+  return { lines, borderColor: accent, title: titleOf(spec, "∿"), titleColor: accent };
+}
+
+function buildHeatmap(spec: any, inner: number, p: Palette): Built {
+  const rawRows: any[] = Array.isArray(spec.rows)
+    ? spec.rows
+    : Array.isArray(spec.data)
+      ? spec.data
+      : [];
+  const rows: Array<Array<number | null>> = rawRows.map((row) =>
+    Array.isArray(row)
+      ? row.map((v) => {
+          const num = parseNumeric(v, NaN);
+          return Number.isFinite(num) ? num : null;
+        })
+      : [],
+  );
+  const rowLabels: string[] = (Array.isArray(spec.rowLabels) ? spec.rowLabels : Array.isArray(spec.rows) && spec.rowLabels === undefined ? rawRows.map((_, i) => "") : []).map((x: unknown) => str(x));
+  const colLabels: string[] = Array.isArray(spec.colLabels) ? spec.colLabels.map((x: unknown) => str(x)) : [];
+  const accent = p.accent3;
+  if (!rows.length || rows.every((r) => r.length === 0)) {
+    return { lines: [[{ text: "(нет данных тепловой карты)", fg: p.faint, italic: true }]], borderColor: accent, title: titleOf(spec, "▦"), titleColor: accent };
+  }
+  const numericValues = rows.flat().filter((v): v is number => v !== null);
+  if (!numericValues.length) {
+    return { lines: [[{ text: "(нет данных тепловой карты)", fg: p.faint, italic: true }]], borderColor: accent, title: titleOf(spec, "▦"), titleColor: accent };
+  }
+  const min = spec.min !== undefined ? parseNumeric(spec.min, Math.min(...numericValues)) : Math.min(...numericValues);
+  const max = spec.max !== undefined ? parseNumeric(spec.max, Math.max(...numericValues)) : Math.max(...numericValues);
+  const span = max - min || 1;
+  const cols = Math.max(...rows.map((r) => r.length));
+  const longestLabel = Math.min(14, Math.max(0, ...rowLabels.map((l) => strWidth(l))));
+  const valueWidth = Math.max(...numericValues.map((v) => strWidth(formatNumber(v))));
+  const cellW = Math.max(3, Math.min(6, valueWidth + 2));
+  const maxColsByWidth = Math.max(1, Math.floor((inner - longestLabel - (longestLabel ? 1 : 0)) / (cellW + 1)));
+  const shownCols = Math.min(cols, maxColsByWidth);
+  const lines: Line[] = [];
+  if (colLabels.length) {
+    const header: Line = [{ text: " ".repeat(longestLabel + (longestLabel ? 1 : 0)), fg: p.muted }];
+    for (let c = 0; c < shownCols; c++) {
+      const label = truncate(colLabels[c] ?? "", cellW);
+      header.push({ text: padStartW(label, cellW) + " ", fg: p.muted, bold: true });
+    }
+    lines.push(header);
+  }
+  rows.forEach((row, r) => {
+    const line: Line = [];
+    if (longestLabel > 0) {
+      line.push({ text: padEndW(truncate(rowLabels[r] ?? "", longestLabel), longestLabel) + " ", fg: p.muted });
+    }
+    for (let c = 0; c < shownCols; c++) {
+      const value = row[c];
+      if (value === null || value === undefined) {
+        line.push({ text: padStartW("·", cellW) + " ", fg: p.faint });
+        continue;
+      }
+      const norm = Math.max(0, Math.min(1, (value - min) / span));
+      const bg = mix(p.panel, accent, 0.1 + norm * 0.82);
+      const text = padStartW(truncate(formatNumber(value), cellW - 1), cellW - 1) + " ";
+      line.push({ text, bg, fg: contrastFg(bg), bold: norm > 0.55 });
+    }
+    lines.push(fillBg(line, inner, p.panel));
+  });
+  const footer = str(spec.footer ?? spec.caption).trim();
+  lines.push(emptyLine());
+  if (footer) {
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  } else {
+    const unit = str(spec.unit ?? "");
+    lines.push([
+      { text: "min ", fg: p.faint },
+      { text: formatNumber(min) + unit, fg: accent, bold: true },
+      { text: "   ·   max ", fg: p.faint },
+      { text: formatNumber(max) + unit, fg: accent, bold: true },
+    ]);
+  }
+  return { lines, borderColor: accent, title: titleOf(spec, "▦"), titleColor: accent };
+}
+
+function buildDiff(spec: any, inner: number, p: Palette): Built {
+  let rawLines: any[] = [];
+  if (typeof spec.diff === "string") rawLines = spec.diff.split(/\r?\n/);
+  else if (typeof spec.text === "string") rawLines = spec.text.split(/\r?\n/);
+  else if (Array.isArray(spec.lines)) rawLines = spec.lines;
+  else if (Array.isArray(spec.items)) rawLines = spec.items;
+  else if (Array.isArray(spec.rows)) rawLines = spec.rows;
+
+  type DiffKind = "add" | "del" | "hunk" | "ctx";
+  const parsed: Array<{ kind: DiffKind; text: string }> = [];
+  for (const item of rawLines) {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      let kind: DiffKind = "ctx";
+      const t = String(item.type ?? item.kind ?? "").toLowerCase();
+      if (/add|new|plus|ins/.test(t)) kind = "add";
+      else if (/del|remove|minus/.test(t)) kind = "del";
+      else if (/hunk|section|meta/.test(t)) kind = "hunk";
+      parsed.push({ kind, text: str(item.text ?? item.line ?? item.content ?? "") });
+      continue;
+    }
+    const line = str(item);
+    if (line.startsWith("@@")) parsed.push({ kind: "hunk", text: line });
+    else if (line.startsWith("+")) parsed.push({ kind: "add", text: line.slice(1) });
+    else if (line.startsWith("-")) parsed.push({ kind: "del", text: line.slice(1) });
+    else parsed.push({ kind: "ctx", text: line.startsWith(" ") ? line.slice(1) : line });
+  }
+  const lines: Line[] = [];
+  const accent = p.accent;
+  const contentWidth = Math.max(8, inner - 4);
+  parsed.forEach((entry) => {
+    const color = entry.kind === "add" ? p.success : entry.kind === "del" ? p.error : entry.kind === "hunk" ? p.accent : p.muted;
+    const bg = entry.kind === "add" ? mix(p.panel, p.success, 0.82) : entry.kind === "del" ? mix(p.panel, p.error, 0.82) : entry.kind === "hunk" ? mix(p.panel, p.accent, 0.84) : p.panel;
+    const prefix = entry.kind === "add" ? " + " : entry.kind === "del" ? " - " : "   ";
+    const wrapped = wrapText(entry.text || " ", contentWidth);
+    wrapped.forEach((textLine, index) => {
+      const row: Line = index === 0
+        ? [{ text: prefix, fg: color, bg, bold: true }, { text: textLine, fg: entry.kind === "hunk" ? color : p.text, bg, bold: entry.kind === "hunk" }]
+        : [{ text: "   ", bg }, { text: textLine, fg: p.text, bg }];
+      lines.push(fillBg(row, inner, bg));
+    });
+  });
+  if (!lines.length) lines.push([{ text: "(нет изменений)", fg: p.faint, italic: true }]);
+  return { lines, borderColor: accent, title: titleOf(spec, "±"), titleColor: accent };
+}
+
+/* ------------------------------------------------------------------ */
+/* Canvas (cell grid) helpers for diagrams                             */
+/* ------------------------------------------------------------------ */
+
+type Cell = {
+  ch: string;
+  fg?: string;
+  bg?: string;
+  bold?: boolean;
+  dim?: boolean;
+  italic?: boolean;
+};
+
+function blankRow(width: number): Cell[] {
+  return Array.from({ length: width }, () => ({ ch: " " }));
+}
+
+function putCell(row: Cell[], col: number, ch: string, style: Omit<Cell, "ch"> = {}) {
+  if (col < 0 || col >= row.length) return;
+  row[col] = { ch, ...style };
+}
+
+function putText(row: Cell[], col: number, text: string, style: Omit<Cell, "ch"> = {}) {
+  let x = col;
+  for (const ch of String(text)) {
+    const w = charWidth(ch);
+    if (w === 0) continue;
+    if (x >= row.length) break;
+    if (x >= 0) row[x] = { ch, ...style };
+    if (w === 2 && x + 1 < row.length) row[x + 1] = { ch: "", skip: true, ...style } as Cell & { skip?: boolean };
+    x += w;
+  }
+}
+
+function rowToLine(row: Cell[]): Line {
+  const spans: Line = [];
+  let lastEnd = row.length - 1;
+  while (lastEnd >= 0) {
+    const cell = row[lastEnd];
+    if ((cell.ch === " " || cell.ch === "") && !cell.bg) lastEnd--;
+    else break;
+  }
+  for (let i = 0; i <= lastEnd; i++) {
+    const cell = row[i];
+    if ((cell as any).skip || cell.ch === "") continue;
+    const prev = spans[spans.length - 1];
+    if (prev && prev.fg === cell.fg && prev.bg === cell.bg && !!prev.bold === !!cell.bold && !!prev.dim === !!cell.dim) {
+      prev.text += cell.ch;
+    } else {
+      spans.push({ text: cell.ch, fg: cell.fg, bg: cell.bg, bold: cell.bold, dim: cell.dim, italic: cell.italic });
+    }
+  }
+  return spans.length ? spans : [{ text: " " }];
+}
+
+/* ------------------------------------------------------------------ */
+/* Diagram widgets: tree, flow, sequence                               */
+/* ------------------------------------------------------------------ */
+
+function buildTree(spec: any, inner: number, p: Palette): Built {
+  const rawRoot = spec.root ?? spec.tree ?? spec.data;
+  const rootNode = rawRoot && typeof rawRoot === "object"
+    ? rawRoot
+    : Array.isArray(spec.items)
+      ? { label: str(spec.title ?? "root"), children: spec.items }
+      : rawRoot !== undefined
+        ? { label: str(rawRoot) }
+        : null;
+  if (!rootNode) {
+    return { lines: [[{ text: "(нет данных дерева)", fg: p.faint, italic: true }]], borderColor: p.accent, title: titleOf(spec, "❖"), titleColor: p.accent };
+  }
+  const accent = p.accent;
+  const lines: Line[] = [];
+  const rootLabel = str(rootNode.label ?? rootNode.title ?? rootNode.name ?? spec.title ?? "root").trim() || "root";
+  const rootDetail = str(rootNode.detail ?? rootNode.description ?? rootNode.value ?? "").trim();
+  const rootColor = rootNode.tone ? toneColor(rootNode.tone, p) : accent;
+  const pill = " " + truncate(rootLabel, Math.max(4, inner - 4)) + " ";
+  const rootRow: Line = [{ text: pill, bg: rootColor, fg: contrastFg(rootColor), bold: true }];
+  if (rootDetail) {
+    const room = inner - strWidth(pill) - 2;
+    if (room >= 6) rootRow.push({ text: "  " + truncate(rootDetail, room), fg: p.muted });
+  }
+  lines.push(rootRow);
+  if (rootDetail && inner - strWidth(pill) - 2 < 6) {
+    pushWrapped(lines, rootDetail, inner - 2, { fg: p.muted }, { text: "  " });
+  }
+
+  function renderChildren(node: any, prefix: string, childColor: string, depth: number) {
+    const children: any[] = Array.isArray(node.children) ? node.children : Array.isArray(node.items) ? node.items : Array.isArray(node.nodes) ? node.nodes : [];
+    children.forEach((rawChild, index) => {
+      const child = rawChild && typeof rawChild === "object" ? rawChild : { label: str(rawChild) };
+      const isLast = index === children.length - 1;
+      const childOwnColor = child.tone ? toneColor(child.tone, p) : childColor;
+      const branchColor = depth === 0 && !child.tone ? swatch(p, index + 1) : childOwnColor;
+      const connector = prefix + (isLast ? "└─ " : "├─ ");
+      const label = str(child.label ?? child.title ?? child.name ?? child.text ?? "").trim() || "—";
+      const detail = str(child.detail ?? child.description ?? child.value ?? child.hint ?? "").trim();
+      const labelWidth = Math.max(4, inner - strWidth(connector) - 2);
+      const wrapped = wrapText(label, labelWidth);
+      wrapped.forEach((part, partIndex) => {
+        const row: Line = [];
+        if (partIndex === 0) {
+          row.push({ text: prefix, fg: p.border });
+          row.push({ text: isLast ? "└─ " : "├─ ", fg: p.border, bold: true });
+          row.push({ text: "◆ ", fg: branchColor, bold: true });
+          row.push({ text: part, fg: p.text, bold: true });
+          if (detail) {
+            const room = inner - lineWidth(row) - 2;
+            if (room >= 8) row.push({ text: "  " + truncate(detail, room), fg: p.muted });
+            else if (detail) {
+              lines.push(row);
+              const childPrefix = prefix + (isLast ? "   " : "│  ");
+              pushWrapped(lines, detail, Math.max(6, inner - strWidth(childPrefix) - 4), { fg: p.muted }, { text: childPrefix + "  " });
+              return;
+            }
+          }
+          lines.push(row);
+        } else {
+          const pad = prefix + (isLast ? "   " : "│  ");
+          lines.push([
+            { text: pad, fg: p.border },
+            { text: "  ", fg: p.border },
+            { text: part, fg: p.text, bold: true },
+          ]);
+        }
+      });
+      const childPrefix = prefix + (isLast ? "   " : "│  ");
+      renderChildren(child, childPrefix, branchColor, depth + 1);
+    });
+  }
+
+  const rootChildren = Array.isArray(rootNode.children)
+    ? rootNode.children
+    : Array.isArray(rootNode.items)
+      ? rootNode.items
+      : Array.isArray(rootNode.nodes)
+        ? rootNode.nodes
+        : [];
+  if (rootChildren.length) {
+    // Links from the root pill to its first-level branches.
+    const topChildren = rootChildren;
+    topChildren.forEach((rawChild, index) => {
+      const child = rawChild && typeof rawChild === "object" ? rawChild : { label: str(rawChild) };
+      const isLast = index === topChildren.length - 1;
+      const branchColor = child.tone ? toneColor(child.tone, p) : swatch(p, index + 1);
+      const connector = isLast ? "└─ " : "├─ ";
+      const label = str(child.label ?? child.title ?? child.name ?? child.text ?? "").trim() || "—";
+      const detail = str(child.detail ?? child.description ?? child.value ?? child.hint ?? "").trim();
+      const prefixIndent = "  ";
+      const labelWidth = Math.max(4, inner - prefixIndent.length - strWidth(connector) - 2);
+      const wrapped = wrapText(label, labelWidth);
+      wrapped.forEach((part, partIndex) => {
+        if (partIndex === 0) {
+          const row: Line = [
+            { text: prefixIndent, fg: p.border },
+            { text: connector, fg: p.border, bold: true },
+            { text: "◆ ", fg: branchColor, bold: true },
+            { text: part, fg: p.text, bold: true },
+          ];
+          if (detail) {
+            const room = inner - lineWidth(row) - 2;
+            if (room >= 8) {
+              row.push({ text: "  " + truncate(detail, room), fg: p.muted });
+              lines.push(row);
+            } else {
+              lines.push(row);
+              pushWrapped(lines, detail, Math.max(6, inner - 8), { fg: p.muted }, { text: prefixIndent + (isLast ? "   " : "│  ") + "  " });
+            }
+          } else {
+            lines.push(row);
+          }
+        } else {
+          lines.push([
+            { text: prefixIndent + (isLast ? "   " : "│  "), fg: p.border },
+            { text: "  " + part, fg: p.text, bold: true },
+          ]);
+        }
+      });
+      renderChildren(child, prefixIndent + (isLast ? "   " : "│  "), branchColor, 1);
+    });
+  }
+
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (footer) {
+    lines.push(emptyLine());
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  }
+  return { lines, borderColor: accent, title: titleOf(spec, "❖"), titleColor: accent };
+}
+
+function buildFlowBox(step: { label: string; detail: string; color: string }, width: number, p: Palette): Line[] {
+  const innerW = width - 2;
+  const textW = Math.max(4, innerW - 2);
+  const bg = mix(p.panel, step.color, 0.88);
+  const labelLines = wrapText(step.label || "—", textW);
+  const detailLines = step.detail ? wrapText(step.detail, textW) : [];
+  const content: Line[] = [];
+  labelLines.forEach((line) => content.push([{ text: line, fg: contrastFg(bg), bold: true }]));
+  detailLines.forEach((line) => content.push([{ text: line, fg: contrastFg(bg), dim: true }]));
+  if (!content.length) content.push([{ text: " ", fg: contrastFg(bg) }]);
+
+  const borderTop = "╭" + "─".repeat(width - 2) + "╮";
+  const borderBottom = "╰" + "─".repeat(width - 2) + "╯";
+  const lines: Line[] = [[{ text: borderTop, fg: step.color, bg: p.panel, bold: true }]];
+  for (const line of content) {
+    const textWidth = lineWidth(line);
+    const row: Line = [
+      { text: "│", fg: step.color, bg: p.panel, bold: true },
+      { text: " ", bg },
+      ...line.map((span) => ({ ...span, bg: span.bg ?? bg })),
+      { text: " ".repeat(Math.max(0, textW - textWidth)), bg },
+      { text: " ", bg },
+      { text: "│", fg: step.color, bg: p.panel, bold: true },
+    ];
+    lines.push(row);
+  }
+  lines.push([{ text: borderBottom, fg: step.color, bg: p.panel, bold: true }]);
+  return lines;
+}
+
+function buildFlow(spec: any, inner: number, p: Palette): Built {
+  const rawSteps: any[] = Array.isArray(spec.steps)
+    ? spec.steps
+    : Array.isArray(spec.nodes)
+      ? spec.nodes
+      : Array.isArray(spec.items)
+        ? spec.items
+        : [];
+  const steps = rawSteps.map((raw, index) => {
+    const item = raw && typeof raw === "object" ? raw : { label: str(raw) };
+    return {
+      label: str(item.label ?? item.title ?? item.name ?? item.text ?? "").trim() || `Шаг ${index + 1}`,
+      detail: str(item.detail ?? item.description ?? item.hint ?? item.value ?? "").trim(),
+      color: item.tone ? toneColor(item.tone, p) : swatch(p, index),
+    };
+  });
+  const accent = p.accent;
+  if (!steps.length) {
+    return { lines: [[{ text: "(нет шагов схемы)", fg: p.faint, italic: true }]], borderColor: accent, title: titleOf(spec, "⇢"), titleColor: accent };
+  }
+
+  const direction = String(spec.direction ?? "auto").toUpperCase();
+  const n = steps.length;
+  const desiredWidths = steps.map((s) => {
+    const widest = Math.max(strWidth(s.label), s.detail ? Math.min(strWidth(s.detail), 20) : 0);
+    return Math.max(12, Math.min(22, widest + 4));
+  });
+  const gapW = 5;
+  const lrTotal = desiredWidths.reduce((a, b) => a + b, 0) + gapW * (n - 1);
+  const useHorizontal = (direction === "LR" || direction === "AUTO" || direction === "AUTO") && direction !== "TB" && lrTotal <= inner && n <= 5;
+
+  const lines: Line[] = [];
+  if (useHorizontal) {
+    const boxes = steps.map((step, index) => buildFlowBox(step, desiredWidths[index], p));
+    const maxH = Math.max(...boxes.map((b) => b.length));
+    const arrowRow = 1 + Math.max(0, Math.floor((maxH - 2) / 2));
+    for (let rowIndex = 0; rowIndex < maxH; rowIndex++) {
+      const row: Line = [];
+      boxes.forEach((box, boxIndex) => {
+        const boxLine = box[rowIndex];
+        if (boxLine) row.push(...boxLine);
+        else if (rowIndex > 0 && rowIndex < maxH - 1) {
+          row.push({ text: "│" + " ".repeat(desiredWidths[boxIndex] - 2) + "│", fg: steps[boxIndex].color, bg: p.panel });
+        } else row.push({ text: " ".repeat(desiredWidths[boxIndex]) });
+        if (boxIndex < boxes.length - 1) {
+          const arrowColor = steps[boxIndex + 1].color;
+          if (rowIndex === arrowRow) {
+            row.push({ text: " ──▶ ", fg: arrowColor, bold: true });
+          } else {
+            row.push({ text: " ".repeat(gapW) });
+          }
+        }
+      });
+      lines.push(row);
+    }
+  } else {
+    const boxW = Math.max(24, Math.min(inner, 46));
+    const offset = Math.max(0, Math.floor((inner - boxW) / 2));
+    steps.forEach((step, index) => {
+      const box = buildFlowBox(step, boxW, p);
+      box.forEach((line) => {
+        lines.push(offset > 0 ? [{ text: " ".repeat(offset) }, ...line] : line);
+      });
+      if (index < steps.length - 1) {
+        const nextColor = steps[index + 1].color;
+        lines.push([
+          { text: " ".repeat(offset + Math.floor(boxW / 2) - 1) },
+          { text: "▼", fg: nextColor, bold: true },
+        ]);
+      }
+    });
+  }
+
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (footer) {
+    lines.push(emptyLine());
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  }
+  return { lines, borderColor: accent, title: titleOf(spec, "⇢"), titleColor: accent };
+}
+
+function buildSequence(spec: any, inner: number, p: Palette): Built {
+  const accent = p.accent3;
+  let participantsRaw: any[] = Array.isArray(spec.participants) ? spec.participants : [];
+  const messagesRaw: any[] = Array.isArray(spec.messages)
+    ? spec.messages
+    : Array.isArray(spec.steps)
+      ? spec.steps
+      : [];
+
+  if (!participantsRaw.length) {
+    const seen = new Map<string, string>();
+    for (const msg of messagesRaw) {
+      if (!msg || typeof msg !== "object") continue;
+      for (const key of ["from", "to"]) {
+        const value = str(msg[key]).trim();
+        if (value && !seen.has(value)) seen.set(value, value);
+      }
+    }
+    participantsRaw = Array.from(seen.entries()).map(([id, label]) => ({ id, label }));
+  }
+
+  const participants = participantsRaw.map((raw, index) => {
+    const item = raw && typeof raw === "object" ? raw : { label: str(raw) };
+    const label = str(item.label ?? item.name ?? item.title ?? item.id ?? `P${index + 1}`).trim() || `P${index + 1}`;
+    const id = str(item.id ?? label).trim() || label;
+    return { id, label, color: item.tone ? toneColor(item.tone, p) : swatch(p, index) };
+  });
+
+  if (!participants.length) {
+    return { lines: [[{ text: "(нет участников sequence-диаграммы)", fg: p.faint, italic: true }]], borderColor: accent, title: titleOf(spec, "⇄"), titleColor: accent };
+  }
+
+  const n = participants.length;
+  const width = Math.max(24, inner);
+  const xs = participants.map((_, i) => Math.floor(((i + 0.5) * width) / n));
+  const rows: Array<{ cells: Cell[]; hasLife?: boolean }> = [];
+  const pushRow = (withLifelines: boolean) => {
+    const row = blankRow(width);
+    if (withLifelines) {
+      participants.forEach((pt, i) => {
+        putCell(row, xs[i], "│", { fg: mix(pt.color, p.panel, 0.4), bold: false });
+      });
+    }
+    rows.push({ cells: row, hasLife: withLifelines });
+    return row;
+  };
+
+  const header = blankRow(width);
+  const slot = Math.max(6, Math.floor(width / n));
+  participants.forEach((pt, i) => {
+    const label = " " + truncate(pt.label, Math.max(4, slot - 4)) + " ";
+    const start = Math.max(0, Math.min(width - strWidth(label), xs[i] - Math.floor(strWidth(label) / 2)));
+    putText(header, start, label, { bg: pt.color, fg: contrastFg(pt.color), bold: true });
+  });
+  rows.push({ cells: header, hasLife: false });
+  pushRow(true);
+
+  const indexOf = (value: unknown) => {
+    const text = str(value).trim();
+    return participants.findIndex((pt) => pt.id === text || pt.label === text);
+  };
+
+  for (const rawMsg of messagesRaw) {
+    if (!rawMsg || typeof rawMsg !== "object") continue;
+    const from = indexOf(rawMsg.from ?? rawMsg.fromId ?? rawMsg.source);
+    const to = indexOf(rawMsg.to ?? rawMsg.toId ?? rawMsg.target);
+    if (from < 0 || to < 0) continue;
+    const kind = String(rawMsg.kind ?? rawMsg.type ?? "").toLowerCase();
+    const color = /return|response|reply|res/.test(kind)
+      ? p.success
+      : rawMsg.tone
+        ? toneColor(rawMsg.tone, p)
+        : participants[from].color;
+    const label = str(rawMsg.label ?? rawMsg.text ?? rawMsg.message ?? "").trim();
+
+    if (from === to) {
+      const x = xs[from];
+      const labelRow = pushRow(true);
+      if (label) putText(labelRow, Math.min(width - 1, x + 2), truncate(label, Math.max(4, width - x - 3)), { fg: p.text, bold: true, bg: p.panel });
+      const loopRow = pushRow(true);
+      putCell(loopRow, x, "├", { fg: color, bold: true });
+      for (let c = x + 1; c <= Math.min(width - 1, x + 3); c++) putCell(loopRow, c, c === x + 3 ? "╮" : "─", { fg: color, bold: true });
+      const backRow = pushRow(true);
+      if (x + 3 < width) putCell(backRow, x + 3, "╯", { fg: color, bold: true });
+      if (x + 2 < width) putCell(backRow, x + 2, "◀", { fg: color, bold: true });
+      if (x + 1 < width) putCell(backRow, x + 1, "─", { fg: color, bold: true });
+      pushRow(true);
+      continue;
+    }
+
+    const x1 = xs[from];
+    const x2 = xs[to];
+    const left = Math.min(x1, x2);
+    const right = Math.max(x1, x2);
+    if (label) {
+      const labelRow = pushRow(true);
+      const maxLabelW = Math.max(4, right - left - 1);
+      const text = truncate(label, maxLabelW);
+      const start = Math.max(0, Math.min(width - strWidth(text), left + Math.max(1, Math.floor((right - left - strWidth(text)) / 2))));
+      putText(labelRow, start, text, { fg: p.text, bold: true, bg: p.panel });
+    }
+    const arrowRow = pushRow(true);
+    for (let c = left + 1; c < right; c++) putCell(arrowRow, c, "─", { fg: color, bold: true });
+    if (x2 > x1) putCell(arrowRow, x2, "▶", { fg: color, bold: true });
+    else putCell(arrowRow, x2, "◀", { fg: color, bold: true });
+    pushRow(true);
+  }
+
+  const lines: Line[] = rows.map((row) => rowToLine(row.cells));
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (footer) {
+    lines.push(emptyLine());
+    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+  }
+  return { lines, borderColor: accent, title: titleOf(spec, "⇄"), titleColor: accent };
+}
+
+function buildError(message: string, p: Palette): Built {
+  const bg = mix(p.panel, p.error, 0.84);
+  const content = [
+    ...wrapText(`Виджет не распознан: ${message}`, 60 - 4),
+  ];
+  const lines: Line[] = content.map((text) => fillBg([{ text: "  " + text, fg: p.text, bg }], 60, bg));
+  lines.push(fillBg([{ text: '  Ожидается JSON вида {"type":"card","title":"...","items":[...]}', fg: p.muted, bg, italic: true }], 60, bg));
+  return {
+    lines,
+    borderColor: p.error,
+    title: " ui ",
+    titleColor: p.error,
+  };
+}
+
+export function buildWidget(spec: any, inner: number, p: Palette): Built {
+  const width = Math.max(16, inner);
+  switch (spec.type) {
+    case "card":
+      return buildCard(spec, width, p);
+    case "callout":
+      return buildCallout(spec, width, p);
+    case "stats":
+    case "dashboard":
+      return buildTiles(spec, width, p);
+    case "table":
+      return buildTable(spec, width, p);
+    case "choices":
+      return buildChoices(spec, width, p);
+    case "steps":
+      return buildSteps(spec, width, p);
+    case "bars":
+      return buildBars(spec, width, p);
+    case "badges":
+      return buildBadges(spec, width, p);
+    case "spark":
+      return buildSpark(spec, width, p);
+    case "line":
+      return buildLineChart(spec, width, p);
+    case "heatmap":
+      return buildHeatmap(spec, width, p);
+    case "diff":
+      return buildDiff(spec, width, p);
+    case "tree":
+      return buildTree(spec, width, p);
+    case "flow":
+      return buildFlow(spec, width, p);
+    case "sequence":
+      return buildSequence(spec, width, p);
+    default:
+      if (Array.isArray(spec.columns) && Array.isArray(spec.rows)) return buildTable(spec, width, p);
+      if (Array.isArray(spec.options)) return buildChoices(spec, width, p);
+      if (Array.isArray(spec.series) || Array.isArray(spec.data)) return buildLineChart(spec, width, p);
+      return buildCard(spec, width, p);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Code block renderer                                                 */
+/* ------------------------------------------------------------------ */
+
+export type RendererOptions = {
+  theme?: () => Palette;
+  maxWidth?: number;
+};
+
+const BORDER_AND_PADDING = 4;
+const DEFAULT_MAX_WIDTH = 112;
+
+export function createWidgetBlockRenderer(tui: TuiLib, renderer: CliRenderer, opts: RendererOptions = {}) {
+  const { BoxRenderable, TextRenderable } = tui;
+  const theme = () => opts.theme?.() ?? DARK_FALLBACK;
+  const maxWidth = opts.maxWidth ?? DEFAULT_MAX_WIDTH;
+  const guessCardWidth = () => {
+    const w = (renderer as { width?: number } | undefined)?.width ?? 100;
+    return Math.max(32, Math.min(maxWidth, Math.floor(w) - 10));
+  };
+
+  const errorCard = (message: string): Renderable => {
+    const p = theme();
+    const built = buildError(message, p);
+    const card = new BoxRenderable(renderer, {
+      flexDirection: "column",
+      border: true,
+      borderStyle: "rounded",
+      borderColor: built.borderColor,
+      title: built.title,
+      titleColor: built.titleColor,
+      titleAlignment: "left",
+      paddingX: 1,
+      backgroundColor: p.panel,
+    });
+    card.add(
+      new TextRenderable(renderer, {
+        content: toStyledText(tui, built.lines),
+        height: Math.max(1, built.lines.length),
+        width: "100%",
+        wrapMode: "none",
+      }),
+    );
+    return card;
+  };
+
+  return (token: { text?: string; lang?: string; raw?: string }): Renderable | undefined => {
+    const lang = token?.lang ?? "ui";
+    const text = token?.text ?? "";
+    let spec: any;
+    let first: Built;
+    let cardWidth = guessCardWidth();
+    let inner = cardWidth - BORDER_AND_PADDING;
+    try {
+      const parsed = parseJsonLoose(text);
+      spec = normalizeSpec(parsed);
+      first = buildWidget(spec, inner, theme());
+    } catch (error) {
+      if (!isClosed(token)) {
+        return new TextRenderable(renderer, {
+          content: `◇ ${lang} · собираю виджет…`,
+          fg: theme().muted,
+          marginBottom: 1,
+        });
+      }
+      return errorCard(error instanceof Error ? error.message : String(error));
+    }
+
+    const p = theme();
+    const body = new TextRenderable(renderer, {
+      content: toStyledText(tui, first.lines),
+      height: Math.max(1, first.lines.length),
+      width: "100%",
+      wrapMode: "none",
+    });
+    const card = new BoxRenderable(renderer, {
+      flexDirection: "column",
+      border: true,
+      borderStyle: "rounded",
+      borderColor: first.borderColor,
+      title: first.title,
+      titleColor: first.titleColor,
+      titleAlignment: "left",
+      paddingX: 1,
+      backgroundColor: p.panel,
+      width: cardWidth,
+    });
+    card.add(body);
+    const frame = new BoxRenderable(renderer, {
+      flexDirection: "column",
+      width: "100%",
+      marginBottom: 1,
+    });
+    frame.add(card);
+
+    let pending = false;
+    frame.onSizeChange = function (this: BoxRenderable) {
+      const avail = Math.max(32, Math.min(maxWidth, Math.floor(this.width) - 1));
+      if (avail === cardWidth || pending) return;
+      pending = true;
+      const rebuild = () => {
+        pending = false;
+        if (frame.isDestroyed) return;
+        try {
+          cardWidth = avail;
+          inner = cardWidth - BORDER_AND_PADDING;
+          const next = buildWidget(spec, inner, theme());
+          body.content = toStyledText(tui, next.lines);
+          body.height = Math.max(1, next.lines.length);
+          card.width = cardWidth;
+          card.borderColor = next.borderColor;
+          card.title = next.title;
+          card.titleColor = next.titleColor;
+          frame.requestRender();
+        } catch {
+          // keep the previous paint
+        }
+      };
+      if (typeof process !== "undefined" && typeof process.nextTick === "function") {
+        process.nextTick(rebuild);
+      } else {
+        setTimeout(rebuild, 0);
+      }
+    };
+
+    return frame;
+  };
+}

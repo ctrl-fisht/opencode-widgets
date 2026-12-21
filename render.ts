@@ -21,6 +21,10 @@ export type Palette = {
   accent2: string;
   accent3: string;
   accent4: string;
+  strong: string;
+  emphasis: string;
+  code: string;
+  link: string;
 };
 
 const DARK_FALLBACK: Palette = {
@@ -38,6 +42,10 @@ const DARK_FALLBACK: Palette = {
   accent2: "#c08cff",
   accent3: "#4fd6d2",
   accent4: "#ff8fa3",
+  strong: "#c4a7ff",
+  emphasis: "#e0b07a",
+  code: "#6fd3c7",
+  link: "#7aa2f7",
 };
 
 const LIGHT_FALLBACK: Palette = {
@@ -55,6 +63,10 @@ const LIGHT_FALLBACK: Palette = {
   accent2: "#7a4fc4",
   accent3: "#0e8a9a",
   accent4: "#c2316a",
+  strong: "#7a4fc4",
+  emphasis: "#a15c1f",
+  code: "#0e7f8f",
+  link: "#2f6fd0",
 };
 
 function rgbToHex(r: number, g: number, b: number) {
@@ -149,6 +161,10 @@ export function paletteFromTheme(theme: any, mode: "dark" | "light" | undefined)
       accent2: cat(1, 300, base.accent2),
       accent3: cat(2, 300, base.accent3),
       accent4: cat(3, 300, base.accent4),
+      strong: pick(["markdown", "strong"], base.strong),
+      emphasis: pick(["markdown", "emphasis"], base.emphasis),
+      code: pick(["markdown", "code"], base.code),
+      link: pick(["markdown", "link"], base.link),
     };
   } catch {
     return base;
@@ -176,6 +192,9 @@ type Span = {
   dim?: boolean;
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
+  link?: string;
+  tint?: boolean;
 };
 type Line = Span[];
 
@@ -309,6 +328,576 @@ function pushWrapped(lines: Line[], text: string, width: number, span: Omit<Span
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Inline rich text (markdown-lite + links)                            */
+/* ------------------------------------------------------------------ */
+
+type RichStyle = Omit<Span, "text">;
+
+const LINK_SCHEMES = new Set(["http:", "https:", "mailto:"]);
+
+function isWordChar(ch: string) {
+  return !!ch && /[\p{L}\p{N}_]/u.test(ch);
+}
+
+function sameSpanStyle(a: RichStyle, b: RichStyle) {
+  return (
+    a.fg === b.fg &&
+    a.bg === b.bg &&
+    !!a.bold === !!b.bold &&
+    !!a.dim === !!b.dim &&
+    !!a.italic === !!b.italic &&
+    !!a.underline === !!b.underline &&
+    !!a.strikethrough === !!b.strikethrough &&
+    a.link === b.link
+  );
+}
+
+function isNeutralFg(fg: string | undefined, p: Palette) {
+  return !fg || fg === p.text || fg === p.muted || fg === p.faint;
+}
+
+function allowRichTint(style: RichStyle, p: Palette) {
+  if (style.tint === false) return false;
+  if (style.tint === true) return true;
+  return isNeutralFg(style.fg, p);
+}
+
+function styleStrong(base: RichStyle, p: Palette): RichStyle {
+  const next = { ...base, bold: true };
+  if (allowRichTint(base, p) && isNeutralFg(base.fg, p)) next.fg = p.strong;
+  return next;
+}
+
+function styleEmphasis(base: RichStyle, p: Palette): RichStyle {
+  const next = { ...base, italic: true };
+  if (allowRichTint(base, p) && isNeutralFg(base.fg, p)) next.fg = p.emphasis;
+  return next;
+}
+
+function styleCode(base: RichStyle, p: Palette): RichStyle {
+  const next = { ...base };
+  if (allowRichTint(base, p)) next.fg = p.code;
+  return next;
+}
+
+function styleStrike(base: RichStyle, p: Palette): RichStyle {
+  const next = { ...base, strikethrough: true };
+  if (allowRichTint(base, p) && isNeutralFg(base.fg, p)) next.fg = p.muted;
+  return next;
+}
+
+function styleLink(base: RichStyle, p: Palette, url: string): RichStyle {
+  const next = { ...base, underline: true, link: url };
+  if (allowRichTint(base, p)) next.fg = p.link;
+  return next;
+}
+
+function appendSpan(out: Span[], text: string, style: RichStyle) {
+  if (!text) return;
+  const prev = out[out.length - 1];
+  if (prev && sameSpanStyle(prev, style)) {
+    prev.text += text;
+  } else {
+    out.push({ ...style, text });
+  }
+}
+
+function spanStyle(span: Span): RichStyle {
+  return {
+    fg: span.fg,
+    bg: span.bg,
+    bold: span.bold,
+    dim: span.dim,
+    italic: span.italic,
+    underline: span.underline,
+    strikethrough: span.strikethrough,
+    link: span.link,
+    tint: span.tint,
+  };
+}
+
+function sanitizeUrl(raw: string): string | undefined {
+  let url = raw.trim();
+  if (!url) return undefined;
+  url = url.replace(/[\u0000-\u001f\u007f]/g, "");
+  if (/[\s<>"]/.test(url)) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (!LINK_SCHEMES.has(parsed.protocol.toLowerCase())) return undefined;
+    return url;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseLinkTarget(raw: string): string | undefined {
+  let target = raw.trim();
+  if (!target) return undefined;
+  if (target.startsWith("<")) {
+    const end = target.indexOf(">");
+    if (end > 0) target = target.slice(1, end);
+  } else {
+    const m = /^(\S+)/.exec(target);
+    if (m) target = m[1];
+  }
+  return sanitizeUrl(target);
+}
+
+function findClosingBracket(text: string, openIndex: number, open: string, close: string) {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === open) depth++;
+    else if (ch === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function findClosingTag(text: string, from: number, tag: string) {
+  const lower = text.toLowerCase();
+  const open = "<" + tag + ">";
+  const close = "</" + tag + ">";
+  let depth = 1;
+  let i = from;
+  while (i < lower.length) {
+    const lt = lower.indexOf("<", i);
+    if (lt === -1) return -1;
+    if (lower.startsWith(close, lt)) {
+      depth--;
+      if (depth === 0) return lt;
+      i = lt + close.length;
+      continue;
+    }
+    if (lower.startsWith(open, lt)) depth++;
+    i = lt + 1;
+  }
+  return -1;
+}
+
+function canOpenDelimiter(text: string, i: number, delim: string, wordBoundary: boolean) {
+  const after = text[i + delim.length] ?? "";
+  if (!after || /\s/.test(after)) return false;
+  if (wordBoundary) {
+    const before = i > 0 ? text[i - 1] : "";
+    if (before && isWordChar(before)) return false;
+  }
+  return true;
+}
+
+function findClosingDelimiter(
+  text: string,
+  from: number,
+  delim: string,
+  opts: { single?: boolean; wordBoundary?: boolean } = {},
+) {
+  let i = from;
+  while (i <= text.length - delim.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (text.startsWith(delim, i)) {
+      const before = i > 0 ? text[i - 1] : "";
+      const after = text[i + delim.length] ?? "";
+      if (!before || /\s/.test(before)) {
+        i++;
+        continue;
+      }
+      if (opts.single && (text[i + 1] === delim || text[i - 1] === delim)) {
+        i++;
+        continue;
+      }
+      if (opts.wordBoundary && after && isWordChar(after)) {
+        i++;
+        continue;
+      }
+      return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+const SIMPLE_INLINE_TAGS: Record<string, (s: RichStyle, p: Palette) => RichStyle> = {
+  u: (s) => ({ ...s, underline: true }),
+  b: (s, p) => styleStrong(s, p),
+  strong: (s, p) => styleStrong(s, p),
+  i: (s, p) => styleEmphasis(s, p),
+  em: (s, p) => styleEmphasis(s, p),
+  s: (s, p) => styleStrike(s, p),
+  strike: (s, p) => styleStrike(s, p),
+  del: (s, p) => styleStrike(s, p),
+  code: (s, p) => styleCode(s, p),
+};
+
+function parseInline(text: string, base: RichStyle, p: Palette): Span[] {
+  const out: Span[] = [];
+  let buf = "";
+  const flush = () => {
+    if (buf) {
+      appendSpan(out, buf, base);
+      buf = "";
+    }
+  };
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+
+    // Backslash escapes for markdown punctuation.
+    if (ch === "\\" && i + 1 < text.length && /[*_~`\[\]()<>\\|#!+\-.]/.test(text[i + 1])) {
+      buf += text[i + 1];
+      i += 2;
+      continue;
+    }
+
+    // Inline code — content is literal.
+    if (ch === "`") {
+      let ticks = 0;
+      while (text[i + ticks] === "`") ticks++;
+      const fence = "`".repeat(ticks);
+      const close = text.indexOf(fence, i + ticks);
+      if (close !== -1 && close > i + ticks) {
+        flush();
+        let code = text.slice(i + ticks, close);
+        if (code.length > 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim()) {
+          code = code.slice(1, -1);
+        }
+        appendSpan(out, code, styleCode(base, p));
+        i = close + ticks;
+        continue;
+      }
+    }
+
+    // Markdown link: [label](url)
+    if (ch === "[") {
+      const closeLabel = findClosingBracket(text, i, "[", "]");
+      if (closeLabel > i + 1 && text[closeLabel + 1] === "(") {
+        const closeTarget = findClosingBracket(text, closeLabel + 1, "(", ")");
+        if (closeTarget > closeLabel + 2) {
+          const url = parseLinkTarget(text.slice(closeLabel + 2, closeTarget));
+          if (url) {
+            flush();
+            const label = text.slice(i + 1, closeLabel);
+            const linkStyle = styleLink(base, p, url);
+            for (const span of parseInline(label, linkStyle, p)) appendSpan(out, span.text, span);
+            i = closeTarget + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Angle-bracket autolink: <https://example.com>
+    if (ch === "<") {
+      const auto = /^<((?:https?|mailto):[^\s<>]+)>/i.exec(text.slice(i));
+      if (auto) {
+        const url = sanitizeUrl(auto[1]);
+        if (url) {
+          flush();
+          appendSpan(out, auto[1], styleLink(base, p, url));
+          i += auto[0].length;
+          continue;
+        }
+      }
+      const tagMatch = /^<(u|b|strong|i|em|s|strike|del|code)>/i.exec(text.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[1].toLowerCase();
+        const innerStart = i + tagMatch[0].length;
+        const close = findClosingTag(text, innerStart, tag);
+        if (close > innerStart) {
+          flush();
+          const innerStyle = SIMPLE_INLINE_TAGS[tag](base, p);
+          const inner = text.slice(innerStart, close);
+          for (const span of parseInline(inner, innerStyle, p)) appendSpan(out, span.text, span);
+          i = close + tag.length + 3;
+          continue;
+        }
+      }
+    }
+
+    // ~~strike~~
+    if (ch === "~" && text[i + 1] === "~" && canOpenDelimiter(text, i, "~~", false)) {
+      const close = findClosingDelimiter(text, i + 2, "~~");
+      if (close > i + 2) {
+        const inner = text.slice(i + 2, close);
+        if (inner.trim()) {
+          flush();
+          for (const span of parseInline(inner, styleStrike(base, p), p)) appendSpan(out, span.text, span);
+          i = close + 2;
+          continue;
+        }
+      }
+    }
+
+    // Bold / italic with * and _ (triple = bold+italic).
+    if (ch === "*" || ch === "_") {
+      const wordBoundary = ch === "_";
+      let run = 0;
+      while (text[i + run] === ch) run++;
+      const variants: Array<{ n: number; apply: (s: RichStyle, p: Palette) => RichStyle }> = [];
+      if (run >= 3) {
+        variants.push({ n: 3, apply: (s, p) => styleEmphasis(styleStrong(s, p), p) });
+      }
+      if (run >= 2) {
+        variants.push({ n: 2, apply: (s, p) => styleStrong(s, p) });
+      }
+      variants.push({ n: 1, apply: (s, p) => styleEmphasis(s, p) });
+      let matched = false;
+      for (const variant of variants) {
+        if (run < variant.n) continue;
+        const delim = ch.repeat(variant.n);
+        if (!canOpenDelimiter(text, i, delim, wordBoundary)) continue;
+        const close = findClosingDelimiter(text, i + variant.n, delim, {
+          single: variant.n === 1,
+          wordBoundary,
+        });
+        if (close <= i + variant.n) continue;
+        const inner = text.slice(i + variant.n, close);
+        if (!inner.trim()) continue;
+        flush();
+        const innerStyle = variant.apply(base, p);
+        for (const span of parseInline(inner, innerStyle, p)) appendSpan(out, span.text, span);
+        i = close + variant.n;
+        matched = true;
+        break;
+      }
+      if (matched) continue;
+    }
+
+    // Bare URL auto-link.
+    if ((ch === "h" || ch === "H") && (i === 0 || !/[A-Za-z0-9_@]/.test(text[i - 1]))) {
+      const m = /^https?:\/\/[^\s<>"'`]+/i.exec(text.slice(i));
+      if (m) {
+        let raw = m[0];
+        while (/[.,;:!?]$/.test(raw)) raw = raw.slice(0, -1);
+        const opens = (raw.match(/\(/g) ?? []).length;
+        const closes = (raw.match(/\)/g) ?? []).length;
+        if (closes > opens && raw.endsWith(")")) raw = raw.slice(0, -1);
+        if (raw.length > 8 && /^https?:\/\/[^/]+/i.test(raw)) {
+          const url = sanitizeUrl(raw);
+          if (url) {
+            flush();
+            appendSpan(out, raw, styleLink(base, p, url));
+            i += m[0].length;
+            continue;
+          }
+        }
+      }
+    }
+
+    buf += ch;
+    i++;
+  }
+  flush();
+  return out;
+}
+
+/** Strips inline markup to plain display text (used for widths, truncation, border titles). */
+function plainText(text: string): string {
+  if (!text) return "";
+  if (!/[\\*_`~\[<]|https?:\/\//i.test(text)) return text;
+  return parseInline(text, {}, DARK_FALLBACK)
+    .map((span) => span.text)
+    .join("");
+}
+
+function spansWidth(spans: Span[]) {
+  let w = 0;
+  for (const span of spans) w += strWidth(span.text);
+  return w;
+}
+
+function cloneSpans(spans: Span[]): Span[] {
+  return spans.map((span) => ({ ...span }));
+}
+
+function truncateSpans(spans: Span[], maxWidth: number): Span[] {
+  if (maxWidth <= 0) return [];
+  if (spansWidth(spans) <= maxWidth) return cloneSpans(spans);
+  const limit = Math.max(0, maxWidth - 1);
+  const out: Span[] = [];
+  let width = 0;
+  for (const span of spans) {
+    let text = "";
+    for (const ch of span.text) {
+      const cw = charWidth(ch);
+      if (width + cw > limit) break;
+      text += ch;
+      width += cw;
+    }
+    if (text) appendSpan(out, text, span);
+    if (width >= limit) break;
+  }
+  const lastStyle: RichStyle = out.length ? out[out.length - 1] : spans[0] ?? {};
+  appendSpan(out, "…", lastStyle);
+  return out;
+}
+
+function singleLineText(text: string) {
+  return text.replace(/\s*\r?\n\s*/g, " ").trim();
+}
+
+function richSpans(text: string, base: RichStyle, p: Palette): Span[] {
+  return parseInline(text, base, p);
+}
+
+function richTruncate(text: string, maxWidth: number, base: RichStyle, p: Palette): Span[] {
+  return truncateSpans(richSpans(singleLineText(text), base, p), maxWidth);
+}
+
+function fitRich(text: string, width: number, base: RichStyle, p: Palette, align: "left" | "right" = "left"): Span[] {
+  const spans = richTruncate(text, width, base, p);
+  const w = spansWidth(spans);
+  const pad = Math.max(0, width - w);
+  if (!pad) return spans;
+  const fill: Span = { text: " ".repeat(pad), bg: base.bg };
+  return align === "right" ? [fill, ...spans] : [...spans, fill];
+}
+
+const WORD_CHAR_WIDTH_CACHE = new Map<string, number>();
+function safeCharWidth(ch: string) {
+  let w = WORD_CHAR_WIDTH_CACHE.get(ch);
+  if (w === undefined) {
+    w = charWidth(ch);
+    WORD_CHAR_WIDTH_CACHE.set(ch, w);
+  }
+  return w;
+}
+
+function wrapRichSpans(spans: Span[], width: number): Line[] {
+  const max = Math.max(4, Math.floor(width));
+  type WordToken = { kind: "word"; runs: Span[]; width: number };
+  type SpaceToken = { kind: "space"; style: RichStyle };
+  type Token = WordToken | SpaceToken;
+  const tokens: Token[] = [];
+
+  let curRuns: Span[] = [];
+  let curWidth = 0;
+  const flushWord = () => {
+    if (curRuns.length && curWidth > 0) tokens.push({ kind: "word", runs: curRuns, width: curWidth });
+    curRuns = [];
+    curWidth = 0;
+  };
+  for (const span of spans) {
+    const style: RichStyle = spanStyle(span);
+    let buf = "";
+    const flushBuf = () => {
+      if (!buf) return;
+      appendSpan(curRuns, buf, style);
+      curWidth += strWidth(buf);
+      buf = "";
+    };
+    for (const ch of span.text) {
+      if (/\s/.test(ch)) {
+        flushBuf();
+        flushWord();
+        if (tokens.length && tokens[tokens.length - 1].kind !== "space") {
+          tokens.push({ kind: "space", style });
+        }
+      } else {
+        buf += ch;
+      }
+    }
+    flushBuf();
+  }
+  flushWord();
+  while (tokens.length && (tokens[0] as Token).kind === "space") tokens.shift();
+  while (tokens.length && (tokens[tokens.length - 1] as Token).kind === "space") tokens.pop();
+  if (!tokens.length) return [[]];
+
+  const lines: Line[] = [];
+  let line: Span[] = [];
+  let lineW = 0;
+  let pendingSpace: RichStyle | null = null;
+  const addToLine = (runs: Span[]) => {
+    for (const run of runs) {
+      appendSpan(line, run.text, spanStyle(run));
+      lineW += strWidth(run.text);
+    }
+  };
+  const flushLine = () => {
+    while (line.length && !line[line.length - 1].text) line.pop();
+    lines.push(line);
+    line = [];
+    lineW = 0;
+    pendingSpace = null;
+  };
+
+  for (const token of tokens) {
+    if (token.kind === "space") {
+      if (lineW > 0) pendingSpace = token.style;
+      continue;
+    }
+    const needSpace = pendingSpace && lineW > 0 ? 1 : 0;
+    if (lineW > 0 && lineW + needSpace + token.width > max) {
+      flushLine();
+    }
+    if (pendingSpace && lineW > 0) {
+      appendSpan(line, " ", pendingSpace);
+      lineW += 1;
+      pendingSpace = null;
+    }
+    if (token.width <= max || lineW > 0) {
+      addToLine(token.runs);
+      continue;
+    }
+    // Split a single word that is wider than the available line.
+    for (const run of token.runs) {
+      const st: RichStyle = spanStyle(run);
+      let chunk = "";
+      for (const ch of run.text) {
+        const cw = safeCharWidth(ch);
+        if (lineW + cw > max && lineW > 0) {
+          if (chunk) {
+            appendSpan(line, chunk, st);
+            chunk = "";
+          }
+          flushLine();
+        }
+        chunk += ch;
+        lineW += cw;
+      }
+      if (chunk) appendSpan(line, chunk, st);
+    }
+    // lineW was incremented directly while splitting; rebuild it to stay exact.
+    lineW = spansWidth(line);
+  }
+  if (line.length || !lines.length) lines.push(line);
+  return lines;
+}
+
+function wrapRich(text: string, width: number, base: RichStyle, p: Palette): Line[] {
+  const result: Line[] = [];
+  for (const paragraph of String(text).split(/\r?\n/)) {
+    const spans = parseInline(paragraph, base, p);
+    result.push(...wrapRichSpans(spans, width));
+  }
+  if (!result.length) result.push([]);
+  return result;
+}
+
+function pushRich(lines: Line[], text: string, width: number, base: RichStyle, p: Palette, prefix?: Span) {
+  if (!text) return;
+  const wrapped = wrapRich(text, width, base, p);
+  wrapped.forEach((wrappedLine, index) => {
+    const row: Line = [];
+    if (prefix) {
+      row.push(index === 0 ? { ...prefix } : { ...prefix, text: " ".repeat(strWidth(prefix.text)) });
+    }
+    row.push(...wrappedLine);
+    lines.push(row);
+  });
+}
+
 function lineWidth(line: Line) {
   let width = 0;
   for (const span of line) width += strWidth(span.text);
@@ -384,13 +973,15 @@ function toStyledText(tui: TuiLib, lines: Line[]): StyledText {
         (span.bold ? tui.TextAttributes.BOLD : 0) |
         (span.dim ? tui.TextAttributes.DIM : 0) |
         (span.italic ? tui.TextAttributes.ITALIC : 0) |
-        (span.underline ? tui.TextAttributes.UNDERLINE : 0);
+        (span.underline ? tui.TextAttributes.UNDERLINE : 0) |
+        (span.strikethrough ? (tui.TextAttributes as any).STRIKETHROUGH || 0 : 0);
       chunks.push({
         __isChunk: true,
         text: span.text,
         fg: rgbaOf(tui, span.fg ?? (span.bg ? contrastFg(span.bg) : undefined)),
         bg: rgbaOf(tui, span.bg),
         attributes: attributes || undefined,
+        ...(span.link ? { link: { url: span.link } } : {}),
       });
     }
     if (!wrote) chunks.push({ __isChunk: true, text: " " });
@@ -536,7 +1127,7 @@ function deltaColor(delta: string, p: Palette) {
 }
 
 function titleOf(spec: any, glyph = "✦") {
-  const title = str(spec.title ?? spec.header).trim();
+  const title = plainText(str(spec.title ?? spec.header).trim());
   return title ? ` ${glyph} ${title} ` : undefined;
 }
 
@@ -549,43 +1140,44 @@ function buildCard(spec: any, inner: number, p: Palette): Built {
   const color = toneColor(spec.tone ?? "accent", p);
   const subtitle = str(spec.subtitle).trim();
   const body = str(spec.body ?? spec.text ?? spec.message).trim();
-  if (subtitle) pushWrapped(lines, subtitle, inner, { fg: p.muted, italic: true });
+  if (subtitle) pushRich(lines, subtitle, inner, { fg: p.muted, italic: true }, p);
   if (body) {
     if (lines.length) lines.push(emptyLine());
-    pushWrapped(lines, body, inner, { fg: p.text });
+    pushRich(lines, body, inner, { fg: p.text }, p);
   }
   const items = Array.isArray(spec.items) ? spec.items : [];
   if (items.length) {
     if (lines.length) lines.push(emptyLine());
     for (const item of items) {
       if (typeof item === "string") {
-        pushWrapped(lines, item, inner - 2, { fg: p.text }, { text: "▸ ", fg: color, bold: true });
+        pushRich(lines, item, inner - 2, { fg: p.text }, p, { text: "▸ ", fg: color, bold: true });
         continue;
       }
       if (!item || typeof item !== "object") continue;
       const label = str(item.label ?? item.key ?? item.title ?? item.name).trim();
       const value = item.value ?? item.text ?? "";
       if (!label) {
-        pushWrapped(lines, str(value), inner, { fg: p.text });
+        pushRich(lines, str(value), inner, { fg: p.text }, p);
         continue;
       }
-      const labelW = Math.max(8, Math.min(24, Math.max(strWidth(label), Math.floor(inner * 0.34))));
+      const labelW = Math.max(8, Math.min(24, Math.max(strWidth(plainText(label)), Math.floor(inner * 0.34))));
       const safeLabelW = Math.min(labelW, Math.max(8, inner - 10));
+      const labelCol = Math.max(1, safeLabelW - 2);
       const valText = str(value);
       const valWidth = Math.max(8, inner - safeLabelW - 4);
-      const wrappedVal = wrapText(valText, valWidth);
-      if (wrappedVal.length === 0) wrappedVal.push("");
+      const wrappedVal = wrapRich(valText, valWidth, { fg: p.text, bold: item.emphasize === true }, p);
+      if (wrappedVal.length === 0) wrappedVal.push([]);
       wrappedVal.forEach((vl, vi) => {
         if (vi === 0) {
           const row: Line = [
             { text: "▸ ", fg: color, bold: true },
-            { text: padEndW(truncate(label, safeLabelW - 2), safeLabelW - 2), fg: p.muted },
+            ...fitRich(label, labelCol, { fg: p.muted }, p),
             { text: "  ", fg: p.muted },
           ];
-          if (vl) row.push({ text: vl, fg: p.text, bold: item.emphasize === true });
+          row.push(...vl);
           lines.push(row);
         } else {
-          lines.push([{ text: " ".repeat(safeLabelW + 2) }, { text: vl, fg: p.text }]);
+          lines.push([{ text: " ".repeat(safeLabelW + 2) }, ...vl]);
         }
       });
     }
@@ -593,7 +1185,7 @@ function buildCard(spec: any, inner: number, p: Palette): Built {
   const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     if (lines.length) lines.push(emptyLine());
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   if (!lines.length) lines.push([{ text: "(пусто)", fg: p.faint, italic: true }]);
   return { lines, borderColor: color, title: titleOf(spec), titleColor: color };
@@ -602,17 +1194,18 @@ function buildCard(spec: any, inner: number, p: Palette): Built {
 function buildCallout(spec: any, inner: number, p: Palette): Built {
   const tone = String(spec.tone ?? "info").toLowerCase();
   const color = toneColor(tone, p);
-  const bg = mix(p.panel, color, 0.82);
+  const bg = mix(p.panel, color, 0.14);
   const icon = /success|good|ok/.test(tone) ? "✓" : /warning|warn/.test(tone) ? "▲" : /danger|error|risk/.test(tone) ? "✗" : "i";
   const title = str(spec.title).trim();
+  const titlePlain = plainText(title);
   const text = str(spec.text ?? spec.body ?? spec.message ?? spec.description).trim();
   const content: Line[] = [];
   if (text) {
-    pushWrapped(content, text, inner - 4, { fg: p.text }, { text: "  " });
+    pushRich(content, text, inner - 4, { fg: p.text }, p, { text: "  " });
   } else if (!title) {
     content.push([{ text: "  ", fg: p.text }]);
   } else {
-    pushWrapped(content, title, inner - 4, { fg: color, bold: true }, { text: icon + " ", fg: color, bold: true });
+    pushRich(content, title, inner - 4, { fg: color, bold: true, tint: false }, p, { text: icon + " ", fg: color, bold: true });
   }
   const lines = content.map((line) => {
     const row: Line = [
@@ -625,7 +1218,7 @@ function buildCallout(spec: any, inner: number, p: Palette): Built {
   return {
     lines,
     borderColor: color,
-    title: title ? ` ${icon} ${title} ` : ` ${icon} ${tone === "info" ? "info" : tone} `,
+    title: titlePlain ? ` ${icon} ${titlePlain} ` : ` ${icon} ${tone === "info" ? "info" : tone} `,
     titleColor: color,
   };
 }
@@ -686,18 +1279,26 @@ function buildTiles(spec: any, inner: number, p: Palette): Built {
 
   const tileLines = items.map((item, index) => {
     const color = colorFor(index);
-    const bg = mix(p.panel, color, 0.8);
-    const fg = contrastFg(bg);
+    const bg = mix(p.panel, color, 0.16);
     const content: Line[] = [];
-    content.push([{ text: " " + truncate(item.label, tileW - 2), fg, bold: true }]);
-    const valueText = truncate(item.value, Math.max(4, tileW - 2));
-    const valueRow: Line = [{ text: " " + valueText, fg, bold: true }];
+    content.push([
+      { text: " " },
+      ...richTruncate(item.label, Math.max(4, tileW - 2), { fg: color, bold: true, tint: false }, p),
+    ]);
+    const maxValueW = Math.max(4, tileW - 2);
+    const valueText = truncate(plainText(item.value), maxValueW);
+    const valueRow: Line = [
+      { text: " " },
+      ...richTruncate(item.value, maxValueW, { fg: p.text, bold: true, tint: false }, p),
+    ];
     if (item.delta) {
       const used = 1 + strWidth(valueText) + 2;
       const room = tileW - used - 1;
       if (room >= 4) {
-        const deltaText = truncate(item.delta, room);
-        valueRow.push({ text: "  " }, { text: deltaText, fg: deltaColor(item.delta, p), bold: true });
+        valueRow.push(
+          { text: "  " },
+          ...richTruncate(item.delta, room, { fg: deltaColor(item.delta, p), bold: true, tint: false }, p),
+        );
       }
     }
     content.push(valueRow);
@@ -705,8 +1306,8 @@ function buildTiles(spec: any, inner: number, p: Palette): Built {
       content.push([{ text: " " + sparkText(item.spark, Math.max(3, tileW - 2)), fg: color, bold: true }]);
     }
     if (item.hint) {
-      const hintLines = wrapText(item.hint, Math.max(4, tileW - 2));
-      hintLines.slice(0, 2).forEach((h) => content.push([{ text: " " + h, fg, dim: true }]));
+      const hintLines = wrapRich(item.hint, Math.max(4, tileW - 2), { fg: p.muted, dim: true, tint: false }, p);
+      hintLines.slice(0, 2).forEach((h) => content.push([{ text: " " }, ...h]));
     }
     return content.map((line) => fillBg([...line].map((s) => ({ ...s, bg })), tileW, bg));
   });
@@ -722,7 +1323,7 @@ function buildTiles(spec: any, inner: number, p: Palette): Built {
         const tileLine = tile[lineIndex];
         if (tileLine) out.push(...tileLine);
         else {
-          const bg = mix(p.panel, colorFor(start + tileIndex), 0.8);
+          const bg = mix(p.panel, colorFor(start + tileIndex), 0.16);
           out.push({ text: " ".repeat(tileW), bg });
         }
       });
@@ -734,7 +1335,7 @@ function buildTiles(spec: any, inner: number, p: Palette): Built {
   const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     lines.push(emptyLine());
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   return {
     lines,
@@ -772,9 +1373,11 @@ function buildTable(spec: any, inner: number, p: Palette): Built {
   const sep = " │ ";
   const sepW = 3;
   const available = Math.max(n * 2, inner - sepW * (n - 1));
-  const widths = columns.map((col, i) => {
+  const plainCols = columns.map((c) => plainText(c));
+  const plainRows = rows.map((r) => r.map((c) => plainText(c)));
+  const widths = plainCols.map((col, i) => {
     let w = strWidth(col);
-    for (const row of rows) w = Math.max(w, strWidth(row[i] ?? ""));
+    for (const row of plainRows) w = Math.max(w, strWidth(row[i] ?? ""));
     return Math.max(1, Math.min(40, w));
   });
   const captionText = str(spec.caption ?? spec.footer).trim();
@@ -784,28 +1387,28 @@ function buildTable(spec: any, inner: number, p: Palette): Built {
     const lines: Line[] = [];
     if (n === 1) {
       for (const row of rows) {
-        pushWrapped(lines, row[0] ?? "", inner - 2, { fg: p.text }, { text: "• ", fg: p.accent3 });
+        pushRich(lines, row[0] ?? "", inner - 2, { fg: p.text }, p, { text: "• ", fg: p.accent3 });
       }
     } else {
       rows.forEach((row, rowIndex) => {
         const head = (row[0] ?? "").trim() || "—";
-        pushWrapped(lines, head, inner - 2, { fg: p.text, bold: true }, { text: "▸ ", fg: p.accent3 });
+        pushRich(lines, head, inner - 2, { fg: p.text, bold: true }, p, { text: "▸ ", fg: p.accent3 });
         for (let i = 1; i < n; i++) {
           const label = columns[i];
           const value = (row[i] ?? "").trim() || "—";
-          const safeLabelW = Math.max(8, Math.min(24, Math.min(strWidth(label), Math.floor(inner * 0.34))));
+          const safeLabelW = Math.max(8, Math.min(24, Math.min(strWidth(plainText(label)), Math.floor(inner * 0.34))));
           const valueWidth = Math.max(6, inner - safeLabelW - 4);
-          const wrapped = wrapText(value, valueWidth);
+          const wrapped = wrapRich(value, valueWidth, { fg: p.text }, p);
           wrapped.forEach((vl, vi) => {
             if (vi === 0) {
               lines.push([
                 { text: "  " },
-                { text: padEndW(truncate(label, safeLabelW), safeLabelW), fg: p.accent3, bold: true },
+                ...fitRich(label, safeLabelW, { fg: p.accent3, bold: true }, p),
                 { text: "  ", fg: p.muted },
-                { text: vl, fg: p.text },
+                ...vl,
               ]);
             } else {
-              lines.push([{ text: " ".repeat(safeLabelW + 4) }, { text: vl, fg: p.text }]);
+              lines.push([{ text: " ".repeat(safeLabelW + 4) }, ...vl]);
             }
           });
         }
@@ -814,7 +1417,7 @@ function buildTable(spec: any, inner: number, p: Palette): Built {
     }
     if (captionText) {
       lines.push(emptyLine());
-      pushWrapped(lines, captionText, inner, { fg: p.muted, italic: true });
+      pushRich(lines, captionText, inner, { fg: p.muted, italic: true }, p);
     }
     if (!lines.length) lines.push([{ text: "(пустая таблица)", fg: p.faint, italic: true }]);
     return { lines, borderColor: p.accent3, title: titleOf(spec, "▦"), titleColor: p.accent3 };
@@ -833,41 +1436,40 @@ function buildTable(spec: any, inner: number, p: Palette): Built {
     widths[idx]--;
   }
 
-  const numeric = columns.map((_, i) => {
-    const cells = rows.map((r) => r[i] ?? "").filter((c) => c.trim().length > 0);
+  const numeric = plainCols.map((_, i) => {
+    const cells = plainRows.map((r) => r[i] ?? "").filter((c) => c.trim().length > 0);
     return cells.length > 0 && cells.every(isNumericCell);
   });
 
   const lines: Line[] = [];
   const ruleWidth = Math.max(1, Math.min(inner, widths.reduce((a, b) => a + b, 0) + sepW * (n - 1)));
-  const headerBg = mix(p.panel, p.accent3, 0.8);
+  const headerBg = mix(p.panel, p.accent3, 0.16);
+  const headerFg = p.accent3;
   const headerRow: Line = [];
   columns.forEach((col, i) => {
-    if (i > 0) headerRow.push({ text: sep, fg: contrastFg(headerBg), bg: headerBg, bold: true });
-    const cell = padEndW(truncate(col, widths[i]), widths[i]);
-    headerRow.push({ text: cell, fg: contrastFg(headerBg), bg: headerBg, bold: true });
+    if (i > 0) headerRow.push({ text: sep, fg: headerFg, bg: headerBg, bold: true });
+    headerRow.push(...fitRich(col, widths[i], { fg: headerFg, bg: headerBg, bold: true, tint: false }, p));
   });
   lines.push(headerRow);
 
   lines.push([{ text: "─".repeat(ruleWidth), fg: p.accent3, dim: true }]);
 
   rows.forEach((row, rowIndex) => {
-    const rowBg = rowIndex % 2 === 1 ? mix(p.panel, p.accent3, 0.92) : mix(p.panel, p.accent3, 0.96);
+    const rowBg = rowIndex % 2 === 1 ? mix(p.panel, p.accent3, 0.06) : p.panel;
     const line: Line = [];
     columns.forEach((_, i) => {
       if (i > 0) line.push({ text: sep, fg: p.faint, bg: rowBg, dim: true });
       const raw = row[i] ?? "";
-      const fitted = numeric[i]
-        ? padStartW(truncate(raw, widths[i]), widths[i])
-        : padEndW(truncate(raw, widths[i]), widths[i]);
-      line.push({ text: fitted, fg: p.text, bg: rowBg });
+      line.push(
+        ...fitRich(raw, widths[i], { fg: p.text, bg: rowBg, tint: true }, p, numeric[i] ? "right" : "left"),
+      );
     });
     lines.push(fillBg(line, ruleWidth, rowBg));
   });
 
   if (captionText) {
     lines.push(emptyLine());
-    pushWrapped(lines, captionText, inner, { fg: p.muted, italic: true });
+    pushRich(lines, captionText, inner, { fg: p.muted, italic: true }, p);
   }
   return { lines, borderColor: p.accent3, title: titleOf(spec, "▦"), titleColor: p.accent3 };
 }
@@ -883,7 +1485,7 @@ function buildChoices(spec: any, inner: number, p: Palette): Built {
   const accent = p.accent2;
   const description = str(spec.description ?? spec.prompt ?? spec.subtitle).trim();
   if (description) {
-    pushWrapped(lines, description, inner, { fg: p.muted });
+    pushRich(lines, description, inner, { fg: p.muted }, p);
     lines.push(emptyLine());
   }
   const options: any[] = Array.isArray(spec.options) ? spec.options : Array.isArray(spec.items) ? spec.items : [];
@@ -892,22 +1494,22 @@ function buildChoices(spec: any, inner: number, p: Palette): Built {
     const label = str(option.label ?? option.title ?? option.value ?? `Вариант ${index + 1}`).trim();
     const descText = str(option.description ?? option.text ?? option.hint).trim();
     const endorsed = option.recommended === true || option.best === true;
-    const badgeText = endorsed ? "★ рекомендую" : str(option.badge).trim();
+    const badgeText = plainText(endorsed ? "★ рекомендую" : str(option.badge).trim());
     const badgeBg = endorsed ? accent : p.accent3;
     const numberText = ` ${index + 1} `;
     const reserve = strWidth(numberText) + 1 + (badgeText ? strWidth(badgeText) + 2 + 2 : 0);
-    const labelText = truncate(label, Math.max(4, inner - reserve));
+    const labelWidth = Math.max(4, inner - reserve);
     const head: Line = [
       { text: numberText, bg: accent, fg: contrastFg(accent), bold: true },
       { text: " " },
-      { text: labelText, fg: p.text, bold: true },
+      ...richTruncate(label, labelWidth, { fg: p.text, bold: true }, p),
     ];
     if (badgeText) {
       head.push({ text: "  " }, { text: " " + badgeText + " ", bg: badgeBg, fg: contrastFg(badgeBg), bold: true });
     }
     lines.push(head);
     if (descText) {
-      pushWrapped(lines, descText, inner - 4, { fg: p.muted }, { text: "    " });
+      pushRich(lines, descText, inner - 4, { fg: p.muted }, p, { text: "    " });
     }
     if (index < options.length - 1) lines.push(emptyLine());
   });
@@ -928,22 +1530,23 @@ function buildSteps(spec: any, inner: number, p: Palette): Built {
     const isError = /error|fail|blocked|cancel/.test(status);
     const symbol = isDone ? "✓" : isActive ? "●" : isError ? "✗" : "○";
     const color = isDone ? p.success : isActive ? p.accent : isError ? p.error : p.muted;
+    const titleColor = isDone ? p.muted : p.text;
     if (title) {
-      const wrappedTitle = wrapText(title, Math.max(4, inner - 4));
+      const wrappedTitle = wrapRich(title, Math.max(4, inner - 4), { fg: titleColor, bold: true }, p);
       wrappedTitle.forEach((l, i) => {
         if (i === 0) {
           lines.push([
             { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true },
             { text: " " },
-            { text: l, fg: isDone ? p.muted : p.text, bold: true },
+            ...l,
           ]);
         } else {
-          lines.push([{ text: "   " }, { text: l, fg: isDone ? p.muted : p.text, bold: true }]);
+          lines.push([{ text: "   " }, ...l]);
         }
       });
-      if (text) pushWrapped(lines, text, inner - 6, { fg: p.muted }, { text: "    " });
+      if (text) pushRich(lines, text, inner - 6, { fg: p.muted }, p, { text: "    " });
     } else if (text) {
-      pushWrapped(lines, text, inner - 4, { fg: p.text }, { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true });
+      pushRich(lines, text, inner - 4, { fg: p.text }, p, { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true });
     }
     if (text && index < items.length - 1) lines.push(emptyLine());
   });
@@ -986,9 +1589,9 @@ function buildBars(spec: any, inner: number, p: Palette): Built {
       : unit === "%"
         ? Math.max(100, ...items.map((it) => (it.max && it.max > 0 ? it.max : it.value)))
         : Math.max(...items.map((it) => (it.max && it.max > 0 ? it.max : it.value)), 1);
-  const labelW = Math.min(Math.max(4, ...items.map((it) => strWidth(it.label))), Math.max(8, Math.floor(inner * 0.38)));
+  const labelW = Math.min(Math.max(4, ...items.map((it) => strWidth(plainText(it.label)))), Math.max(8, Math.floor(inner * 0.38)));
   const valueTexts = items.map((it) => (it.display ? it.display : `${formatNumber(it.value)}${unit}`));
-  const valueW = Math.min(Math.max(3, ...valueTexts.map(strWidth)), Math.max(8, Math.floor(inner * 0.28)));
+  const valueW = Math.min(Math.max(3, ...valueTexts.map((v) => strWidth(plainText(v)))), Math.max(8, Math.floor(inner * 0.28)));
   let barW = inner - labelW - 2 - valueW - 2;
   if (barW < 6) barW = 6;
 
@@ -998,23 +1601,21 @@ function buildBars(spec: any, inner: number, p: Palette): Built {
     const max = it.max && it.max > 0 ? it.max : overallMax;
     const ratio = max > 0 ? Math.max(0, Math.min(1, it.value / max)) : 0;
     const filled = Math.round(ratio * barW);
-    const labelText = padEndW(truncate(it.label, labelW), labelW);
-    const valueText = padStartW(truncate(valueTexts[index], valueW), valueW);
     lines.push([
-      { text: labelText, fg: p.text },
+      ...fitRich(it.label, labelW, { fg: p.text }, p),
       { text: "  " },
       { text: "█".repeat(filled), fg: color, bold: true },
       { text: "░".repeat(Math.max(0, barW - filled)), fg: mix(p.bg, color, 0.28), dim: true },
       { text: "  " },
-      { text: valueText, fg: color, bold: true },
+      ...fitRich(valueTexts[index], valueW, { fg: color, bold: true }, p, "right"),
     ]);
-    if (it.hint) pushWrapped(lines, it.hint, Math.max(8, inner - labelW - 2), { fg: p.faint }, { text: " ".repeat(labelW + 2) });
+    if (it.hint) pushRich(lines, it.hint, Math.max(8, inner - labelW - 2), { fg: p.faint }, p, { text: " ".repeat(labelW + 2) });
   });
 
   const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     lines.push(emptyLine());
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   return { lines, borderColor: p.accent, title: titleOf(spec, "▥"), titleColor: p.accent };
 }
@@ -1030,9 +1631,13 @@ function buildBadges(spec: any, inner: number, p: Palette): Built {
   const lines: Line[] = [];
   let current: Line = [];
   let used = 0;
+  const maxPillTextW = Math.max(4, inner - 2);
   for (const pill of pills) {
-    const label = " " + truncate(pill.text, Math.max(4, inner - 2)) + " ";
-    const w = strWidth(label);
+    const bg = pill.color;
+    const fg = contrastFg(bg);
+    const base: RichStyle = { bg, fg, bold: true, tint: false };
+    const textSpans = richTruncate(pill.text, maxPillTextW, base, p);
+    const w = spansWidth(textSpans) + 2;
     if (used > 0 && used + 2 + w > inner) {
       lines.push(current);
       current = [];
@@ -1042,7 +1647,7 @@ function buildBadges(spec: any, inner: number, p: Palette): Built {
       current.push({ text: "  " });
       used += 2;
     }
-    current.push({ text: label, bg: pill.color, fg: contrastFg(pill.color), bold: true });
+    current.push({ text: " ", bg, fg, bold: true }, ...textSpans, { text: " ", bg, fg, bold: true });
     used += w;
   }
   if (current.length) lines.push(current);
@@ -1050,7 +1655,7 @@ function buildBadges(spec: any, inner: number, p: Palette): Built {
   const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     lines.push(emptyLine());
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   return { lines, borderColor: p.accent2, title: titleOf(spec, "❖"), titleColor: p.accent2 };
 }
@@ -1182,7 +1787,7 @@ function buildLineChart(spec: any, inner: number, p: Palette): Built {
     }
   });
 
-  const unit = str(spec.unit ?? "").trim();
+  const unit = plainText(str(spec.unit ?? "").trim());
   const yLabel = (value: number) => {
     const abs = Math.abs(value);
     const text = abs >= 1000 ? formatNumber(Math.round(value)) : formatNumber(Math.round(value * 10) / 10);
@@ -1223,7 +1828,7 @@ function buildLineChart(spec: any, inner: number, p: Palette): Built {
   }
   lines.push([{ text: " ".repeat(axisW) + " └" + "─".repeat(chartW), fg: p.border, dim: true }]);
 
-  const xLabelTexts = labels.filter((l) => l.trim().length > 0);
+  const xLabelTexts = labels.map((l) => plainText(l)).filter((l) => l.trim().length > 0);
   let xAxisLine = "";
   if (xLabelTexts.length >= 2) {
     const left = truncate(xLabelTexts[0], Math.floor(chartW / 3));
@@ -1239,7 +1844,7 @@ function buildLineChart(spec: any, inner: number, p: Palette): Built {
   series.forEach((s: any, index: number) => {
     const color = s.resolvedColor ?? swatches(p)[index % swatches(p).length];
     const lastPoint = s.points[s.points.length - 1];
-    const label = `${s.name || "series"} ${formatNumber(Math.round(lastPoint.y * 10) / 10)}${unit}`;
+    const label = `${plainText(s.name || "series")} ${formatNumber(Math.round(lastPoint.y * 10) / 10)}${unit}`;
     if (index > 0) legend.push({ text: "   " });
     legend.push({ text: "● ", fg: color, bold: true }, { text: truncate(label, Math.max(6, Math.floor(inner / Math.max(2, series.length)) - 4)), fg: p.text });
     if (index > 0 && index < series.length - 1) legend.push({ text: "  " });
@@ -1265,8 +1870,8 @@ function buildHeatmap(spec: any, inner: number, p: Palette): Built {
         })
       : [],
   );
-  const rowLabels: string[] = (Array.isArray(spec.rowLabels) ? spec.rowLabels : Array.isArray(spec.rows) && spec.rowLabels === undefined ? rawRows.map((_, i) => "") : []).map((x: unknown) => str(x));
-  const colLabels: string[] = Array.isArray(spec.colLabels) ? spec.colLabels.map((x: unknown) => str(x)) : [];
+  const rowLabels: string[] = (Array.isArray(spec.rowLabels) ? spec.rowLabels : Array.isArray(spec.rows) && spec.rowLabels === undefined ? rawRows.map((_, i) => "") : []).map((x: unknown) => plainText(str(x)));
+  const colLabels: string[] = Array.isArray(spec.colLabels) ? spec.colLabels.map((x: unknown) => plainText(str(x))) : [];
   const accent = p.accent3;
   if (!rows.length || rows.every((r) => r.length === 0)) {
     return { lines: [[{ text: "(нет данных тепловой карты)", fg: p.faint, italic: true }]], borderColor: accent, title: titleOf(spec, "▦"), titleColor: accent };
@@ -1305,7 +1910,7 @@ function buildHeatmap(spec: any, inner: number, p: Palette): Built {
         continue;
       }
       const norm = Math.max(0, Math.min(1, (value - min) / span));
-      const bg = mix(p.panel, accent, 0.1 + norm * 0.82);
+      const bg = mix(p.panel, accent, 0.08 + norm * 0.66);
       const text = padStartW(truncate(formatNumber(value), cellW - 1), cellW - 1) + " ";
       line.push({ text, bg, fg: contrastFg(bg), bold: norm > 0.55 });
     }
@@ -1314,9 +1919,9 @@ function buildHeatmap(spec: any, inner: number, p: Palette): Built {
   const footer = str(spec.footer ?? spec.caption).trim();
   lines.push(emptyLine());
   if (footer) {
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   } else {
-    const unit = str(spec.unit ?? "");
+    const unit = plainText(str(spec.unit ?? ""));
     lines.push([
       { text: "min ", fg: p.faint },
       { text: formatNumber(min) + unit, fg: accent, bold: true },
@@ -1358,7 +1963,7 @@ function buildDiff(spec: any, inner: number, p: Palette): Built {
   const contentWidth = Math.max(8, inner - 4);
   parsed.forEach((entry) => {
     const color = entry.kind === "add" ? p.success : entry.kind === "del" ? p.error : entry.kind === "hunk" ? p.accent : p.muted;
-    const bg = entry.kind === "add" ? mix(p.panel, p.success, 0.82) : entry.kind === "del" ? mix(p.panel, p.error, 0.82) : entry.kind === "hunk" ? mix(p.panel, p.accent, 0.84) : p.panel;
+    const bg = entry.kind === "add" ? mix(p.panel, p.success, 0.14) : entry.kind === "del" ? mix(p.panel, p.error, 0.14) : entry.kind === "hunk" ? mix(p.panel, p.accent, 0.12) : p.panel;
     const prefix = entry.kind === "add" ? " + " : entry.kind === "del" ? " - " : "   ";
     const wrapped = wrapText(entry.text || " ", contentWidth);
     wrapped.forEach((textLine, index) => {
@@ -1448,15 +2053,22 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
   const rootLabel = str(rootNode.label ?? rootNode.title ?? rootNode.name ?? spec.title ?? "root").trim() || "root";
   const rootDetail = str(rootNode.detail ?? rootNode.description ?? rootNode.value ?? "").trim();
   const rootColor = rootNode.tone ? toneColor(rootNode.tone, p) : accent;
-  const pill = " " + truncate(rootLabel, Math.max(4, inner - 4)) + " ";
-  const rootRow: Line = [{ text: pill, bg: rootColor, fg: contrastFg(rootColor), bold: true }];
-  if (rootDetail) {
-    const room = inner - strWidth(pill) - 2;
-    if (room >= 6) rootRow.push({ text: "  " + truncate(rootDetail, room), fg: p.muted });
+  const rootFg = contrastFg(rootColor);
+  const rootLabelSpans = richTruncate(rootLabel, Math.max(4, inner - 4), { fg: rootFg, bg: rootColor, bold: true, tint: false }, p);
+  const pillSpans: Line = [
+    { text: " ", bg: rootColor, fg: rootFg, bold: true },
+    ...rootLabelSpans,
+    { text: " ", bg: rootColor, fg: rootFg, bold: true },
+  ];
+  const pillWidth = spansWidth(pillSpans);
+  const rootRow: Line = [...pillSpans];
+  const rootRoom = inner - pillWidth - 2;
+  if (rootDetail && rootRoom >= 6) {
+    rootRow.push({ text: "  ", fg: p.muted }, ...richTruncate(rootDetail, rootRoom, { fg: p.muted }, p));
   }
   lines.push(rootRow);
-  if (rootDetail && inner - strWidth(pill) - 2 < 6) {
-    pushWrapped(lines, rootDetail, inner - 2, { fg: p.muted }, { text: "  " });
+  if (rootDetail && rootRoom < 6) {
+    pushRich(lines, rootDetail, inner - 2, { fg: p.muted }, p, { text: "  ", fg: p.muted });
   }
 
   function renderChildren(node: any, prefix: string, childColor: string, depth: number) {
@@ -1470,21 +2082,23 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
       const label = str(child.label ?? child.title ?? child.name ?? child.text ?? "").trim() || "—";
       const detail = str(child.detail ?? child.description ?? child.value ?? child.hint ?? "").trim();
       const labelWidth = Math.max(4, inner - strWidth(connector) - 2);
-      const wrapped = wrapText(label, labelWidth);
+      const wrapped = wrapRich(label, labelWidth, { fg: p.text, bold: true }, p);
       wrapped.forEach((part, partIndex) => {
-        const row: Line = [];
         if (partIndex === 0) {
-          row.push({ text: prefix, fg: p.border });
-          row.push({ text: isLast ? "└─ " : "├─ ", fg: p.border, bold: true });
-          row.push({ text: "◆ ", fg: branchColor, bold: true });
-          row.push({ text: part, fg: p.text, bold: true });
+          const row: Line = [
+            { text: prefix, fg: p.border },
+            { text: isLast ? "└─ " : "├─ ", fg: p.border, bold: true },
+            { text: "◆ ", fg: branchColor, bold: true },
+            ...part,
+          ];
           if (detail) {
             const room = inner - lineWidth(row) - 2;
-            if (room >= 8) row.push({ text: "  " + truncate(detail, room), fg: p.muted });
-            else if (detail) {
+            if (room >= 8) {
+              row.push({ text: "  ", fg: p.muted }, ...richTruncate(detail, room, { fg: p.muted }, p));
+            } else {
               lines.push(row);
               const childPrefix = prefix + (isLast ? "   " : "│  ");
-              pushWrapped(lines, detail, Math.max(6, inner - strWidth(childPrefix) - 4), { fg: p.muted }, { text: childPrefix + "  " });
+              pushRich(lines, detail, Math.max(6, inner - strWidth(childPrefix) - 4), { fg: p.muted }, p, { text: childPrefix + "  ", fg: p.muted });
               return;
             }
           }
@@ -1494,7 +2108,7 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
           lines.push([
             { text: pad, fg: p.border },
             { text: "  ", fg: p.border },
-            { text: part, fg: p.text, bold: true },
+            ...part,
           ]);
         }
       });
@@ -1522,31 +2136,31 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
       const detail = str(child.detail ?? child.description ?? child.value ?? child.hint ?? "").trim();
       const prefixIndent = "  ";
       const labelWidth = Math.max(4, inner - prefixIndent.length - strWidth(connector) - 2);
-      const wrapped = wrapText(label, labelWidth);
+      const wrapped = wrapRich(label, labelWidth, { fg: p.text, bold: true }, p);
       wrapped.forEach((part, partIndex) => {
         if (partIndex === 0) {
           const row: Line = [
             { text: prefixIndent, fg: p.border },
             { text: connector, fg: p.border, bold: true },
             { text: "◆ ", fg: branchColor, bold: true },
-            { text: part, fg: p.text, bold: true },
+            ...part,
           ];
           if (detail) {
             const room = inner - lineWidth(row) - 2;
             if (room >= 8) {
-              row.push({ text: "  " + truncate(detail, room), fg: p.muted });
+              row.push({ text: "  ", fg: p.muted }, ...richTruncate(detail, room, { fg: p.muted }, p));
               lines.push(row);
             } else {
               lines.push(row);
-              pushWrapped(lines, detail, Math.max(6, inner - 8), { fg: p.muted }, { text: prefixIndent + (isLast ? "   " : "│  ") + "  " });
+              pushRich(lines, detail, Math.max(6, inner - 8), { fg: p.muted }, p, { text: prefixIndent + (isLast ? "   " : "│  ") + "  ", fg: p.muted });
             }
           } else {
             lines.push(row);
           }
         } else {
           lines.push([
-            { text: prefixIndent + (isLast ? "   " : "│  "), fg: p.border },
-            { text: "  " + part, fg: p.text, bold: true },
+            { text: prefixIndent + (isLast ? "   " : "│  ") + "  ", fg: p.border },
+            ...part,
           ]);
         }
       });
@@ -1557,7 +2171,7 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
   const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     lines.push(emptyLine());
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   return { lines, borderColor: accent, title: titleOf(spec, "❖"), titleColor: accent };
 }
@@ -1565,13 +2179,14 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
 function buildFlowBox(step: { label: string; detail: string; color: string }, width: number, p: Palette): Line[] {
   const innerW = width - 2;
   const textW = Math.max(4, innerW - 2);
-  const bg = mix(p.panel, step.color, 0.88);
-  const labelLines = wrapText(step.label || "—", textW);
-  const detailLines = step.detail ? wrapText(step.detail, textW) : [];
+  const bg = mix(p.panel, step.color, 0.16);
+  const fg = p.text;
+  const labelLines = wrapRich(step.label || "—", textW, { fg, bold: true, tint: false }, p);
+  const detailLines = step.detail ? wrapRich(step.detail, textW, { fg: p.muted, dim: true, tint: false }, p) : [];
   const content: Line[] = [];
-  labelLines.forEach((line) => content.push([{ text: line, fg: contrastFg(bg), bold: true }]));
-  detailLines.forEach((line) => content.push([{ text: line, fg: contrastFg(bg), dim: true }]));
-  if (!content.length) content.push([{ text: " ", fg: contrastFg(bg) }]);
+  labelLines.forEach((line) => content.push(line));
+  detailLines.forEach((line) => content.push(line));
+  if (!content.length) content.push([{ text: " ", fg }]);
 
   const borderTop = "╭" + "─".repeat(width - 2) + "╮";
   const borderBottom = "╰" + "─".repeat(width - 2) + "╯";
@@ -1616,7 +2231,7 @@ function buildFlow(spec: any, inner: number, p: Palette): Built {
   const direction = String(spec.direction ?? "auto").toUpperCase();
   const n = steps.length;
   const desiredWidths = steps.map((s) => {
-    const widest = Math.max(strWidth(s.label), s.detail ? Math.min(strWidth(s.detail), 20) : 0);
+    const widest = Math.max(strWidth(plainText(s.label)), s.detail ? Math.min(strWidth(plainText(s.detail)), 20) : 0);
     return Math.max(12, Math.min(22, widest + 4));
   });
   const gapW = 5;
@@ -1668,7 +2283,7 @@ function buildFlow(spec: any, inner: number, p: Palette): Built {
   const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     lines.push(emptyLine());
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   return { lines, borderColor: accent, title: titleOf(spec, "⇢"), titleColor: accent };
 }
@@ -1696,7 +2311,7 @@ function buildSequence(spec: any, inner: number, p: Palette): Built {
 
   const participants = participantsRaw.map((raw, index) => {
     const item = raw && typeof raw === "object" ? raw : { label: str(raw) };
-    const label = str(item.label ?? item.name ?? item.title ?? item.id ?? `P${index + 1}`).trim() || `P${index + 1}`;
+    const label = plainText(str(item.label ?? item.name ?? item.title ?? item.id ?? `P${index + 1}`).trim() || `P${index + 1}`);
     const id = str(item.id ?? label).trim() || label;
     return { id, label, color: item.tone ? toneColor(item.tone, p) : swatch(p, index) };
   });
@@ -1746,7 +2361,7 @@ function buildSequence(spec: any, inner: number, p: Palette): Built {
       : rawMsg.tone
         ? toneColor(rawMsg.tone, p)
         : participants[from].color;
-    const label = str(rawMsg.label ?? rawMsg.text ?? rawMsg.message ?? "").trim();
+    const label = plainText(str(rawMsg.label ?? rawMsg.text ?? rawMsg.message ?? "").trim());
 
     if (from === to) {
       const x = xs[from];
@@ -1785,13 +2400,13 @@ function buildSequence(spec: any, inner: number, p: Palette): Built {
   const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     lines.push(emptyLine());
-    pushWrapped(lines, footer, inner, { fg: p.muted, italic: true });
+    pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   return { lines, borderColor: accent, title: titleOf(spec, "⇄"), titleColor: accent };
 }
 
 function buildError(message: string, p: Palette): Built {
-  const bg = mix(p.panel, p.error, 0.84);
+  const bg = mix(p.panel, p.error, 0.14);
   const content = [
     ...wrapText(`Виджет не распознан: ${message}`, 60 - 4),
   ];

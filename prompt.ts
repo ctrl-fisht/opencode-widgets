@@ -44,4 +44,6 @@ Supported widgets (JSON, one per \`ui\` block):
 - badges: {"type":"badges","title":"Stack","items":["OpenCode","Bun","TypeScript",{"label":"MCP","value":"6 servers"}]}
 - card: {"type":"card","title":"...","subtitle":"...","body":"...","items":[{"label":"...","value":"..."}],"footer":"..."}
 
-Rules: inside a \`ui\` block output valid JSON only (no comments, no trailing commas), escape quotes. Prefer diagrams for explanations ("flow", "sequence", "tree") over plain bullet lists when the relationships matter. Do not use \`ui\` for one-line answers.`;
+Rules: inside a \`ui\` block output valid JSON only (no comments, no trailing commas), escape quotes. Prefer diagrams for explanations ("flow", "sequence", "tree") over plain bullet lists when the relationships matter. Do not use \`ui\` for one-line answers.
+
+Inline formatting inside widget text fields (body, text, labels, details, descriptions, items, table cells, hints, footers — not the widget "title" or "diff" lines): you may use inline markdown **bold**, *italic*, \`code\`, ~~strike~~, [label](https://url) (clickable link), <u>underline</u>; bare http(s) URLs become clickable automatically. These styles pick up the active OpenCode theme's markdown colors. Use formatting sparingly to emphasize key words and provide links, not on every label.`;

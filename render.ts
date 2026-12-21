@@ -1530,7 +1530,7 @@ function buildSteps(spec: any, inner: number, p: Palette): Built {
     const isError = /error|fail|blocked|cancel/.test(status);
     const symbol = isDone ? "✓" : isActive ? "●" : isError ? "✗" : "○";
     const color = isDone ? p.success : isActive ? p.accent : isError ? p.error : p.muted;
-    const titleColor = isDone ? p.muted : p.text;
+    const titleColor = p.text;
     if (title) {
       const wrappedTitle = wrapRich(title, Math.max(4, inner - 4), { fg: titleColor, bold: true }, p);
       wrappedTitle.forEach((l, i) => {

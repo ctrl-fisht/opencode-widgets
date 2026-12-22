@@ -1504,6 +1504,9 @@ function buildTable(spec: any, inner: number, p: Palette): Built {
         });
         lines.push(fillBg(out, inner, rowBg));
       }
+      if (rowIndex < rows.length - 1) {
+        lines.push([{ text: "─".repeat(Math.max(1, inner)), fg: p.faint, dim: true }]);
+      }
     });
   };
 

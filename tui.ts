@@ -37,7 +37,7 @@ export default Plugin.define({
     if (options.toast) {
       try {
         context.ui.toast.show({
-          message: `widgets: ${languages.map((l) => "```" + l).join(", ")} blocks render inline; ask_user form tool is ready`,
+          message: `widgets: ${languages.map((l) => "```" + l).join(", ")} blocks render inline`,
           variant: "success",
           duration: 3500,
         });

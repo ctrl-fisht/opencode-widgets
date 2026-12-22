@@ -1131,6 +1131,29 @@ function titleOf(spec: any, glyph = "✦") {
   return title ? ` ${glyph} ${title} ` : undefined;
 }
 
+function isLargeSize(value: any) {
+  const size = String(value?.size ?? "").toLowerCase();
+  return size === "lg" || size === "large" || size === "xl" || value?.large === true;
+}
+
+function largeBandLines(text: string, width: number, color: string, p: Palette, prefix: Line = []): Line[] {
+  const bg = mix(p.panel, color, 0.14);
+  const prefixW = lineWidth(prefix);
+  const wrapped = wrapRich(text, Math.max(4, width - prefixW), { fg: p.text, bold: true }, p);
+  const out: Line[] = [];
+  wrapped.forEach((part, index) => {
+    const row: Line = [];
+    if (index === 0 && prefix.length) {
+      row.push(...prefix.map((span) => ({ ...span })));
+    } else if (prefixW > 0) {
+      row.push({ text: " ".repeat(prefixW) });
+    }
+    row.push(...part);
+    out.push(fillBg(row.map((span) => ({ ...span, bg: span.bg ?? bg })), width, bg));
+  });
+  return out;
+}
+
 /* ------------------------------------------------------------------ */
 /* Widget builders                                                     */
 /* ------------------------------------------------------------------ */
@@ -1138,14 +1161,21 @@ function titleOf(spec: any, glyph = "✦") {
 function buildCard(spec: any, inner: number, p: Palette): Built {
   const lines: Line[] = [];
   const color = toneColor(spec.tone ?? "accent", p);
+  const large = isLargeSize(spec);
+  const headingText = str(spec.title ?? spec.header).trim();
   const subtitle = str(spec.subtitle).trim();
   const body = str(spec.body ?? spec.text ?? spec.message).trim();
+  const items = Array.isArray(spec.items) ? spec.items : [];
+  const footer = str(spec.footer ?? spec.caption).trim();
+  if (large && headingText) {
+    lines.push(...largeBandLines(headingText, inner, color, p, [{ text: " ✦ ", fg: color, bold: true }]));
+    if (subtitle) lines.push(emptyLine());
+  }
   if (subtitle) pushRich(lines, subtitle, inner, { fg: p.muted, italic: true }, p);
   if (body) {
     if (lines.length) lines.push(emptyLine());
     pushRich(lines, body, inner, { fg: p.text }, p);
   }
-  const items = Array.isArray(spec.items) ? spec.items : [];
   if (items.length) {
     if (lines.length) lines.push(emptyLine());
     for (const item of items) {
@@ -1160,35 +1190,50 @@ function buildCard(spec: any, inner: number, p: Palette): Built {
         pushRich(lines, str(value), inner, { fg: p.text }, p);
         continue;
       }
-      const labelW = Math.max(8, Math.min(24, Math.max(strWidth(plainText(label)), Math.floor(inner * 0.34))));
-      const safeLabelW = Math.min(labelW, Math.max(8, inner - 10));
-      const labelCol = Math.max(1, safeLabelW - 2);
+      const labelOne = singleLineText(label);
+      const labelPlainW = strWidth(plainText(labelOne));
+      const labelCap = Math.max(8, Math.min(24, inner - 14));
       const valText = str(value);
-      const valWidth = Math.max(8, inner - safeLabelW - 4);
-      const wrappedVal = wrapRich(valText, valWidth, { fg: p.text, bold: item.emphasize === true }, p);
-      if (wrappedVal.length === 0) wrappedVal.push([]);
-      wrappedVal.forEach((vl, vi) => {
-        if (vi === 0) {
-          const row: Line = [
+      const hasValue = valText.trim().length > 0;
+      if (labelPlainW > labelCap) {
+        pushRich(lines, label, inner - 2, { fg: p.muted }, p, { text: "▸ ", fg: color, bold: true });
+        if (hasValue) {
+          pushRich(lines, valText, Math.max(8, inner - 4), { fg: p.text, bold: item.emphasize === true }, p, { text: "    " });
+        }
+      } else {
+        const labelCol = Math.max(8, labelPlainW);
+        const valWidth = Math.max(8, inner - labelCol - 4);
+        const wrappedVal = hasValue ? wrapRich(valText, valWidth, { fg: p.text, bold: item.emphasize === true }, p) : [];
+        if (!wrappedVal.length) {
+          lines.push([
             { text: "▸ ", fg: color, bold: true },
             ...fitRich(label, labelCol, { fg: p.muted }, p),
-            { text: "  ", fg: p.muted },
-          ];
-          row.push(...vl);
-          lines.push(row);
+          ]);
         } else {
-          lines.push([{ text: " ".repeat(safeLabelW + 2) }, ...vl]);
+          wrappedVal.forEach((vl, vi) => {
+            if (vi === 0) {
+              const row: Line = [
+                { text: "▸ ", fg: color, bold: true },
+                ...fitRich(label, labelCol, { fg: p.muted }, p),
+                { text: "  ", fg: p.muted },
+              ];
+              row.push(...vl);
+              lines.push(row);
+            } else {
+              lines.push([{ text: " ".repeat(labelCol + 4) }, ...vl]);
+            }
+          });
         }
-      });
+      }
     }
   }
-  const footer = str(spec.footer ?? spec.caption).trim();
   if (footer) {
     if (lines.length) lines.push(emptyLine());
     pushRich(lines, footer, inner, { fg: p.muted, italic: true }, p);
   }
   if (!lines.length) lines.push([{ text: "(пусто)", fg: p.faint, italic: true }]);
-  return { lines, borderColor: color, title: titleOf(spec), titleColor: color };
+  const borderTitle = large && headingText ? undefined : titleOf(spec);
+  return { lines, borderColor: color, title: borderTitle, titleColor: color };
 }
 
 function buildCallout(spec: any, inner: number, p: Palette): Built {
@@ -1280,34 +1325,22 @@ function buildTiles(spec: any, inner: number, p: Palette): Built {
   const tileLines = items.map((item, index) => {
     const color = colorFor(index);
     const bg = mix(p.panel, color, 0.16);
+    const textW = Math.max(4, tileW - 2);
     const content: Line[] = [];
-    content.push([
-      { text: " " },
-      ...richTruncate(item.label, Math.max(4, tileW - 2), { fg: color, bold: true, tint: false }, p),
-    ]);
-    const maxValueW = Math.max(4, tileW - 2);
-    const valueText = truncate(plainText(item.value), maxValueW);
-    const valueRow: Line = [
-      { text: " " },
-      ...richTruncate(item.value, maxValueW, { fg: p.text, bold: true, tint: false }, p),
-    ];
+    const labelLines = wrapRich(item.label, textW, { fg: color, bold: true, tint: false }, p);
+    labelLines.forEach((line) => content.push([{ text: " " }, ...line]));
+    const valueLines = wrapRich(item.value, textW, { fg: p.text, bold: true, tint: false }, p);
+    valueLines.forEach((line) => content.push([{ text: " " }, ...line]));
     if (item.delta) {
-      const used = 1 + strWidth(valueText) + 2;
-      const room = tileW - used - 1;
-      if (room >= 4) {
-        valueRow.push(
-          { text: "  " },
-          ...richTruncate(item.delta, room, { fg: deltaColor(item.delta, p), bold: true, tint: false }, p),
-        );
-      }
+      const deltaLines = wrapRich(item.delta, textW, { fg: deltaColor(item.delta, p), bold: true, tint: false }, p);
+      deltaLines.forEach((line) => content.push([{ text: " " }, ...line]));
     }
-    content.push(valueRow);
     if (item.spark.length) {
       content.push([{ text: " " + sparkText(item.spark, Math.max(3, tileW - 2)), fg: color, bold: true }]);
     }
     if (item.hint) {
-      const hintLines = wrapRich(item.hint, Math.max(4, tileW - 2), { fg: p.muted, dim: true, tint: false }, p);
-      hintLines.slice(0, 2).forEach((h) => content.push([{ text: " " }, ...h]));
+      const hintLines = wrapRich(item.hint, textW, { fg: p.muted, dim: true, tint: false }, p);
+      hintLines.forEach((h) => content.push([{ text: " " }, ...h]));
     }
     return content.map((line) => fillBg([...line].map((s) => ({ ...s, bg })), tileW, bg));
   });
@@ -1349,6 +1382,59 @@ function buildStats(spec: any, inner: number, p: Palette): Built {
   return buildTiles(spec, inner, p);
 }
 
+function growWidths(widths: number[], extra: number): number[] {
+  const out = [...widths];
+  if (extra <= 0 || out.length === 0) return out;
+  const total = out.reduce((a, b) => a + b, 0) || out.length;
+  let used = 0;
+  out.forEach((w, i) => {
+    const share = Math.floor((extra * Math.max(1, w)) / total);
+    out[i] += share;
+    used += share;
+  });
+  let rem = extra - used;
+  let idx = 0;
+  while (rem > 0) {
+    out[idx % out.length]++;
+    rem--;
+    idx++;
+  }
+  return out;
+}
+
+function fitWrapWidths(natural: number[], available: number, minCol: number): number[] | null {
+  const n = natural.length;
+  if (n === 0) return [];
+  const mins = natural.map((w) => Math.max(1, Math.min(w, minCol)));
+  const minSum = mins.reduce((a, b) => a + b, 0);
+  if (minSum > available) return null;
+  const out = natural.map((w) => Math.max(1, w));
+  let over = out.reduce((a, b) => a + b, 0) - available;
+  while (over > 0) {
+    let idx = -1;
+    let widest = 0;
+    for (let i = 0; i < n; i++) {
+      if (out[i] > mins[i] && out[i] > widest) {
+        widest = out[i];
+        idx = i;
+      }
+    }
+    if (idx === -1) return null;
+    out[idx]--;
+    over--;
+  }
+  return out;
+}
+
+function fitLineToWidth(line: Line, width: number, align: "left" | "right", bg?: string): Line {
+  const spans = line.map((span) => ({ ...span, bg: span.bg ?? bg }));
+  const w = lineWidth(spans);
+  const pad = Math.max(0, width - w);
+  if (!pad) return spans;
+  const filler: Span = bg ? { text: " ".repeat(pad), bg } : { text: " ".repeat(pad) };
+  return align === "right" ? [filler, ...spans] : [...spans, filler];
+}
+
 function buildTable(spec: any, inner: number, p: Palette): Built {
   let columns: string[] = Array.isArray(spec.columns) ? spec.columns.map((c: any) => str(c)) : [];
   const rawRows: any[] = Array.isArray(spec.rows) ? spec.rows : [];
@@ -1372,105 +1458,117 @@ function buildTable(spec: any, inner: number, p: Palette): Built {
   const n = columns.length;
   const sep = " │ ";
   const sepW = 3;
-  const available = Math.max(n * 2, inner - sepW * (n - 1));
   const plainCols = columns.map((c) => plainText(c));
   const plainRows = rows.map((r) => r.map((c) => plainText(c)));
-  const widths = plainCols.map((col, i) => {
+  const naturalWidths = plainCols.map((col, i) => {
     let w = strWidth(col);
     for (const row of plainRows) w = Math.max(w, strWidth(row[i] ?? ""));
-    return Math.max(1, Math.min(40, w));
+    return Math.max(1, w);
   });
+  const naturalSum = naturalWidths.reduce((a, b) => a + b, 0) + sepW * (n - 1);
   const captionText = str(spec.caption ?? spec.footer).trim();
-  const naturalSum = widths.reduce((a, b) => a + b, 0) + sepW * (n - 1);
-
-  if (n === 1 || naturalSum > inner) {
-    const lines: Line[] = [];
-    if (n === 1) {
-      for (const row of rows) {
-        pushRich(lines, row[0] ?? "", inner - 2, { fg: p.text }, p, { text: "• ", fg: p.accent3 });
-      }
-    } else {
-      rows.forEach((row, rowIndex) => {
-        const head = (row[0] ?? "").trim() || "—";
-        pushRich(lines, head, inner - 2, { fg: p.text, bold: true }, p, { text: "▸ ", fg: p.accent3 });
-        for (let i = 1; i < n; i++) {
-          const label = columns[i];
-          const value = (row[i] ?? "").trim() || "—";
-          const safeLabelW = Math.max(8, Math.min(24, Math.min(strWidth(plainText(label)), Math.floor(inner * 0.34))));
-          const valueWidth = Math.max(6, inner - safeLabelW - 4);
-          const wrapped = wrapRich(value, valueWidth, { fg: p.text }, p);
-          wrapped.forEach((vl, vi) => {
-            if (vi === 0) {
-              lines.push([
-                { text: "  " },
-                ...fitRich(label, safeLabelW, { fg: p.accent3, bold: true }, p),
-                { text: "  ", fg: p.muted },
-                ...vl,
-              ]);
-            } else {
-              lines.push([{ text: " ".repeat(safeLabelW + 4) }, ...vl]);
-            }
-          });
-        }
-        if (rowIndex < rows.length - 1) lines.push(emptyLine());
-      });
-    }
-    if (captionText) {
-      lines.push(emptyLine());
-      pushRich(lines, captionText, inner, { fg: p.muted, italic: true }, p);
-    }
-    if (!lines.length) lines.push([{ text: "(пустая таблица)", fg: p.faint, italic: true }]);
-    return { lines, borderColor: p.accent3, title: titleOf(spec, "▦"), titleColor: p.accent3 };
-  }
-
-  while (widths.reduce((a, b) => a + b, 0) > available) {
-    let idx = -1;
-    let max = 0;
-    widths.forEach((w, i) => {
-      if (w > 1 && w > max) {
-        max = w;
-        idx = i;
-      }
-    });
-    if (idx === -1) break;
-    widths[idx]--;
-  }
-
   const numeric = plainCols.map((_, i) => {
     const cells = plainRows.map((r) => r[i] ?? "").filter((c) => c.trim().length > 0);
     return cells.length > 0 && cells.every(isNumericCell);
   });
 
   const lines: Line[] = [];
-  const ruleWidth = Math.max(1, Math.min(inner, widths.reduce((a, b) => a + b, 0) + sepW * (n - 1)));
-  const headerBg = mix(p.panel, p.accent3, 0.16);
-  const headerFg = p.accent3;
-  const headerRow: Line = [];
-  columns.forEach((col, i) => {
-    if (i > 0) headerRow.push({ text: sep, fg: headerFg, bg: headerBg, bold: true });
-    headerRow.push(...fitRich(col, widths[i], { fg: headerFg, bg: headerBg, bold: true, tint: false }, p));
-  });
-  lines.push(headerRow);
 
-  lines.push([{ text: "─".repeat(ruleWidth), fg: p.accent3, dim: true }]);
+  const buildGrid = (widths: number[]) => {
+    const headerBg = mix(p.panel, p.accent3, 0.16);
+    const headerFg = p.accent3;
+    const headerBase: RichStyle = { fg: headerFg, bg: headerBg, bold: true, tint: false };
+    const headerCells = columns.map((col, i) => wrapRich(col, widths[i], headerBase, p));
+    const headerHeight = Math.max(1, ...headerCells.map((cell) => cell.length));
+    for (let lineIndex = 0; lineIndex < headerHeight; lineIndex++) {
+      const row: Line = [];
+      columns.forEach((_, i) => {
+        if (i > 0) row.push({ text: sep, fg: headerFg, bg: headerBg, bold: true });
+        row.push(...fitLineToWidth(headerCells[i][lineIndex] ?? [], widths[i], "left", headerBg));
+      });
+      lines.push(fillBg(row, inner, headerBg));
+    }
+    lines.push([{ text: "─".repeat(Math.max(1, inner)), fg: p.accent3, dim: true }]);
 
-  rows.forEach((row, rowIndex) => {
-    const rowBg = rowIndex % 2 === 1 ? mix(p.panel, p.accent3, 0.06) : p.panel;
-    const line: Line = [];
-    columns.forEach((_, i) => {
-      if (i > 0) line.push({ text: sep, fg: p.faint, bg: rowBg, dim: true });
-      const raw = row[i] ?? "";
-      line.push(
-        ...fitRich(raw, widths[i], { fg: p.text, bg: rowBg, tint: true }, p, numeric[i] ? "right" : "left"),
-      );
+    rows.forEach((row, rowIndex) => {
+      const rowBg = rowIndex % 2 === 1 ? mix(p.panel, p.accent3, 0.06) : p.panel;
+      const base: RichStyle = { fg: p.text, bg: rowBg, tint: true };
+      const cellLines = columns.map((_, i) => wrapRich(row[i] ?? "", widths[i], base, p));
+      const rowHeight = Math.max(1, ...cellLines.map((cell) => cell.length));
+      for (let lineIndex = 0; lineIndex < rowHeight; lineIndex++) {
+        const out: Line = [];
+        columns.forEach((_, i) => {
+          if (i > 0) out.push({ text: sep, fg: p.faint, bg: rowBg, dim: true });
+          const cellLine = cellLines[i][lineIndex] ?? [];
+          out.push(...fitLineToWidth(cellLine, widths[i], numeric[i] ? "right" : "left", rowBg));
+        });
+        lines.push(fillBg(out, inner, rowBg));
+      }
     });
-    lines.push(fillBg(line, ruleWidth, rowBg));
-  });
+  };
+
+  const buildStacked = () => {
+    if (n === 1) {
+      for (const row of rows) {
+        pushRich(lines, row[0] ?? "", inner - 2, { fg: p.text }, p, { text: "• ", fg: p.accent3 });
+      }
+      return;
+    }
+    const labels = columns.slice(1).map((c) => plainText(c));
+    const maxLabelCol = Math.max(8, Math.floor(inner * 0.34));
+    const allLabelsFit = labels.every((label) => strWidth(label) <= Math.min(24, maxLabelCol));
+    const stackLabelW = allLabelsFit
+      ? Math.min(24, maxLabelCol, Math.max(8, ...labels.map((label) => strWidth(label))))
+      : 0;
+    rows.forEach((row, rowIndex) => {
+      const head = (row[0] ?? "").trim() || "—";
+      pushRich(lines, head, inner - 2, { fg: p.text, bold: true }, p, { text: "▸ ", fg: p.accent3 });
+      for (let i = 1; i < n; i++) {
+        const label = columns[i];
+        const value = (row[i] ?? "").trim() || "—";
+        if (stackLabelW > 0) {
+          const valueWidth = Math.max(6, inner - stackLabelW - 4);
+          const wrapped = wrapRich(value, valueWidth, { fg: p.text }, p);
+          wrapped.forEach((vl, vi) => {
+            if (vi === 0) {
+              lines.push([
+                { text: "  " },
+                ...fitRich(label, stackLabelW, { fg: p.accent3, bold: true }, p),
+                { text: "  ", fg: p.muted },
+                ...vl,
+              ]);
+            } else {
+              lines.push([{ text: " ".repeat(stackLabelW + 4) }, ...vl]);
+            }
+          });
+        } else {
+          pushRich(lines, label, Math.max(6, inner - 4), { fg: p.accent3, bold: true }, p, { text: "    " });
+          pushRich(lines, value, Math.max(6, inner - 8), { fg: p.text }, p, { text: "      " });
+        }
+      }
+      if (rowIndex < rows.length - 1) lines.push(emptyLine());
+    });
+  };
+
+  if (n === 1) {
+    buildStacked();
+  } else {
+    let gridWidths: number[] | null = null;
+    if (naturalSum <= inner) {
+      gridWidths = growWidths(naturalWidths, inner - naturalSum);
+    } else if (n <= 3) {
+      const available = Math.max(0, inner - sepW * (n - 1));
+      gridWidths = fitWrapWidths(naturalWidths, available, n === 2 ? 16 : 12);
+    }
+    if (gridWidths) buildGrid(gridWidths);
+    else buildStacked();
+  }
 
   if (captionText) {
     lines.push(emptyLine());
     pushRich(lines, captionText, inner, { fg: p.muted, italic: true }, p);
   }
+  if (!lines.length) lines.push([{ text: "(пустая таблица)", fg: p.faint, italic: true }]);
   return { lines, borderColor: p.accent3, title: titleOf(spec, "▦"), titleColor: p.accent3 };
 }
 
@@ -1497,17 +1595,29 @@ function buildChoices(spec: any, inner: number, p: Palette): Built {
     const badgeText = plainText(endorsed ? "★ рекомендую" : str(option.badge).trim());
     const badgeBg = endorsed ? accent : p.accent3;
     const numberText = ` ${index + 1} `;
-    const reserve = strWidth(numberText) + 1 + (badgeText ? strWidth(badgeText) + 2 + 2 : 0);
-    const labelWidth = Math.max(4, inner - reserve);
-    const head: Line = [
-      { text: numberText, bg: accent, fg: contrastFg(accent), bold: true },
-      { text: " " },
-      ...richTruncate(label, labelWidth, { fg: p.text, bold: true }, p),
+    const prefixW = strWidth(numberText) + 1;
+    const labelAvail = Math.max(4, inner - prefixW);
+    const wrappedLabel = wrapRich(label, labelAvail, { fg: p.text, bold: true }, p);
+    const badgeWidth = badgeText ? strWidth(badgeText) + 2 : 0;
+    const firstLabelW = spansWidth(wrappedLabel[0] ?? []);
+    const badgeInline = !!badgeText && wrappedLabel.length === 1 && firstLabelW + 2 + badgeWidth <= labelAvail;
+    const badgeSpans = (): Line => [
+      { text: " " + badgeText + " ", bg: badgeBg, fg: contrastFg(badgeBg), bold: true },
     ];
-    if (badgeText) {
-      head.push({ text: "  " }, { text: " " + badgeText + " ", bg: badgeBg, fg: contrastFg(badgeBg), bold: true });
+    wrappedLabel.forEach((line, li) => {
+      const row: Line = [];
+      if (li === 0) {
+        row.push({ text: numberText, bg: accent, fg: contrastFg(accent), bold: true }, { text: " " });
+      } else {
+        row.push({ text: " ".repeat(prefixW) });
+      }
+      row.push(...line);
+      if (badgeInline && li === 0) row.push({ text: "  " }, ...badgeSpans());
+      lines.push(row);
+    });
+    if (badgeText && !badgeInline) {
+      lines.push([{ text: " ".repeat(prefixW) }, ...badgeSpans()]);
     }
-    lines.push(head);
     if (descText) {
       pushRich(lines, descText, inner - 4, { fg: p.muted }, p, { text: "    " });
     }
@@ -1531,24 +1641,37 @@ function buildSteps(spec: any, inner: number, p: Palette): Built {
     const symbol = isDone ? "✓" : isActive ? "●" : isError ? "✗" : "○";
     const color = isDone ? p.success : isActive ? p.accent : isError ? p.error : p.muted;
     const titleColor = p.text;
+    const large = isLargeSize(spec) || isLargeSize(item);
+    if (large && lines.length) lines.push(emptyLine());
     if (title) {
-      const wrappedTitle = wrapRich(title, Math.max(4, inner - 4), { fg: titleColor, bold: true }, p);
-      wrappedTitle.forEach((l, i) => {
-        if (i === 0) {
-          lines.push([
-            { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true },
-            { text: " " },
-            ...l,
-          ]);
-        } else {
-          lines.push([{ text: "   " }, ...l]);
-        }
-      });
-      if (text) pushRich(lines, text, inner - 6, { fg: p.muted }, p, { text: "    " });
+      if (large) {
+        const prefix: Line = [
+          { text: " ", fg: p.text, bold: true },
+          { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true },
+          { text: " ", fg: p.text, bold: true },
+        ];
+        lines.push(...largeBandLines(title, inner, color, p, prefix));
+        if (text) pushRich(lines, text, inner - 6, { fg: p.muted }, p, { text: "    " });
+      } else {
+        const wrappedTitle = wrapRich(title, Math.max(4, inner - 4), { fg: titleColor, bold: true }, p);
+        wrappedTitle.forEach((l, i) => {
+          if (i === 0) {
+            lines.push([
+              { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true },
+              { text: " " },
+              ...l,
+            ]);
+          } else {
+            lines.push([{ text: "   " }, ...l]);
+          }
+        });
+        if (text) pushRich(lines, text, inner - 6, { fg: p.muted }, p, { text: "    " });
+      }
     } else if (text) {
-      pushRich(lines, text, inner - 4, { fg: p.text }, p, { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true });
+      if (large) pushRich(lines, text, inner - 6, { fg: p.text }, p, { text: "    " });
+      else pushRich(lines, text, inner - 4, { fg: p.text }, p, { text: " " + symbol + " ", bg: color, fg: contrastFg(color), bold: true });
     }
-    if (text && index < items.length - 1) lines.push(emptyLine());
+    if (!large && text && index < items.length - 1) lines.push(emptyLine());
   });
   if (!lines.length) lines.push([{ text: "(пусто)", fg: p.faint, italic: true }]);
   return { lines, borderColor: p.accent, title: titleOf(spec, "▸"), titleColor: p.accent };
@@ -1589,11 +1712,18 @@ function buildBars(spec: any, inner: number, p: Palette): Built {
       : unit === "%"
         ? Math.max(100, ...items.map((it) => (it.max && it.max > 0 ? it.max : it.value)))
         : Math.max(...items.map((it) => (it.max && it.max > 0 ? it.max : it.value)), 1);
-  const labelW = Math.min(Math.max(4, ...items.map((it) => strWidth(plainText(it.label)))), Math.max(8, Math.floor(inner * 0.38)));
+  let labelW = Math.min(Math.max(4, ...items.map((it) => strWidth(plainText(it.label)))), Math.max(8, Math.floor(inner * 0.38)));
   const valueTexts = items.map((it) => (it.display ? it.display : `${formatNumber(it.value)}${unit}`));
-  const valueW = Math.min(Math.max(3, ...valueTexts.map((v) => strWidth(plainText(v)))), Math.max(8, Math.floor(inner * 0.28)));
+  let valueW = Math.min(Math.max(3, ...valueTexts.map((v) => strWidth(plainText(v)))), Math.max(8, Math.floor(inner * 0.28)));
   let barW = inner - labelW - 2 - valueW - 2;
-  if (barW < 6) barW = 6;
+  if (barW < 4) {
+    const deficit = 4 - barW;
+    const cutValue = Math.min(deficit, Math.max(0, valueW - 3));
+    valueW -= cutValue;
+    const cutLabel = Math.min(deficit - cutValue, Math.max(0, labelW - 4));
+    labelW -= cutLabel;
+    barW = Math.max(1, inner - labelW - 2 - valueW - 2);
+  }
 
   const lines: Line[] = [];
   items.forEach((it, index) => {
@@ -1601,14 +1731,25 @@ function buildBars(spec: any, inner: number, p: Palette): Built {
     const max = it.max && it.max > 0 ? it.max : overallMax;
     const ratio = max > 0 ? Math.max(0, Math.min(1, it.value / max)) : 0;
     const filled = Math.round(ratio * barW);
-    lines.push([
-      ...fitRich(it.label, labelW, { fg: p.text }, p),
-      { text: "  " },
-      { text: "█".repeat(filled), fg: color, bold: true },
-      { text: "░".repeat(Math.max(0, barW - filled)), fg: mix(p.bg, color, 0.28), dim: true },
-      { text: "  " },
-      ...fitRich(valueTexts[index], valueW, { fg: color, bold: true }, p, "right"),
-    ]);
+    const labelLines = wrapRich(it.label, labelW, { fg: p.text }, p);
+    const valueLines = wrapRich(valueTexts[index], valueW, { fg: color, bold: true }, p);
+    const height = Math.max(1, labelLines.length, valueLines.length);
+    for (let li = 0; li < height; li++) {
+      const row: Line = [];
+      row.push(...fitLineToWidth(labelLines[li] ?? [], labelW, "left"));
+      row.push({ text: "  " });
+      if (li === 0) {
+        row.push({ text: "█".repeat(filled), fg: color, bold: true });
+        row.push({ text: "░".repeat(Math.max(0, barW - filled)), fg: mix(p.bg, color, 0.28), dim: true });
+        row.push({ text: "  " });
+        row.push(...fitLineToWidth(valueLines[0] ?? [], valueW, "right"));
+      } else {
+        row.push({ text: " ".repeat(barW) });
+        row.push({ text: "  " });
+        row.push(...fitLineToWidth(valueLines[li] ?? [], valueW, "right"));
+      }
+      lines.push(row);
+    }
     if (it.hint) pushRich(lines, it.hint, Math.max(8, inner - labelW - 2), { fg: p.faint }, p, { text: " ".repeat(labelW + 2) });
   });
 
@@ -1636,7 +1777,20 @@ function buildBadges(spec: any, inner: number, p: Palette): Built {
     const bg = pill.color;
     const fg = contrastFg(bg);
     const base: RichStyle = { bg, fg, bold: true, tint: false };
-    const textSpans = richTruncate(pill.text, maxPillTextW, base, p);
+    const wide = strWidth(plainText(singleLineText(pill.text))) > maxPillTextW;
+    if (wide) {
+      if (current.length) {
+        lines.push(current);
+        current = [];
+        used = 0;
+      }
+      const wrapped = wrapRich(pill.text, maxPillTextW, base, p);
+      for (const part of wrapped) {
+        lines.push([{ text: " ", bg, fg, bold: true }, ...part, { text: " ", bg, fg, bold: true }]);
+      }
+      continue;
+    }
+    const textSpans = richSpans(singleLineText(pill.text), base, p);
     const w = spansWidth(textSpans) + 2;
     if (used > 0 && used + 2 + w > inner) {
       lines.push(current);
@@ -2054,21 +2208,41 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
   const rootDetail = str(rootNode.detail ?? rootNode.description ?? rootNode.value ?? "").trim();
   const rootColor = rootNode.tone ? toneColor(rootNode.tone, p) : accent;
   const rootFg = contrastFg(rootColor);
-  const rootLabelSpans = richTruncate(rootLabel, Math.max(4, inner - 4), { fg: rootFg, bg: rootColor, bold: true, tint: false }, p);
-  const pillSpans: Line = [
-    { text: " ", bg: rootColor, fg: rootFg, bold: true },
-    ...rootLabelSpans,
-    { text: " ", bg: rootColor, fg: rootFg, bold: true },
-  ];
-  const pillWidth = spansWidth(pillSpans);
-  const rootRow: Line = [...pillSpans];
-  const rootRoom = inner - pillWidth - 2;
-  if (rootDetail && rootRoom >= 6) {
-    rootRow.push({ text: "  ", fg: p.muted }, ...richTruncate(rootDetail, rootRoom, { fg: p.muted }, p));
-  }
-  lines.push(rootRow);
-  if (rootDetail && rootRoom < 6) {
-    pushRich(lines, rootDetail, inner - 2, { fg: p.muted }, p, { text: "  ", fg: p.muted });
+  const rootBase: RichStyle = { fg: rootFg, bg: rootColor, bold: true, tint: false };
+  const rootLabelMaxW = Math.max(4, inner - 4);
+  const rootLabelOne = singleLineText(rootLabel);
+  if (strWidth(plainText(rootLabelOne)) <= rootLabelMaxW) {
+    const pillSpans: Line = [
+      { text: " ", bg: rootColor, fg: rootFg, bold: true },
+      ...richSpans(rootLabelOne, rootBase, p),
+      { text: " ", bg: rootColor, fg: rootFg, bold: true },
+    ];
+    const rootRow: Line = [...pillSpans];
+    let detailInline = false;
+    const room = inner - spansWidth(pillSpans) - 2;
+    if (rootDetail) {
+      const detailOne = singleLineText(rootDetail);
+      if (room >= 8 && strWidth(plainText(detailOne)) <= room) {
+        rootRow.push({ text: "  ", fg: p.muted }, ...richSpans(detailOne, { fg: p.muted }, p));
+        detailInline = true;
+      }
+    }
+    lines.push(rootRow);
+    if (rootDetail && !detailInline) {
+      pushRich(lines, rootDetail, inner - 2, { fg: p.muted }, p, { text: "  ", fg: p.muted });
+    }
+  } else {
+    const wrappedRoot = wrapRich(rootLabel, rootLabelMaxW, rootBase, p);
+    for (const part of wrappedRoot) {
+      lines.push([
+        { text: " ", bg: rootColor, fg: rootFg, bold: true },
+        ...part.map((span) => ({ ...span, bg: rootColor })),
+        { text: " ", bg: rootColor, fg: rootFg, bold: true },
+      ]);
+    }
+    if (rootDetail) {
+      pushRich(lines, rootDetail, inner - 2, { fg: p.muted }, p, { text: "  ", fg: p.muted });
+    }
   }
 
   function renderChildren(node: any, prefix: string, childColor: string, depth: number) {
@@ -2083,6 +2257,7 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
       const detail = str(child.detail ?? child.description ?? child.value ?? child.hint ?? "").trim();
       const labelWidth = Math.max(4, inner - strWidth(connector) - 2);
       const wrapped = wrapRich(label, labelWidth, { fg: p.text, bold: true }, p);
+      let detailBelow = false;
       wrapped.forEach((part, partIndex) => {
         if (partIndex === 0) {
           const row: Line = [
@@ -2093,13 +2268,11 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
           ];
           if (detail) {
             const room = inner - lineWidth(row) - 2;
-            if (room >= 8) {
-              row.push({ text: "  ", fg: p.muted }, ...richTruncate(detail, room, { fg: p.muted }, p));
+            const detailOne = singleLineText(detail);
+            if (room >= 8 && strWidth(plainText(detailOne)) <= room) {
+              row.push({ text: "  ", fg: p.muted }, ...richSpans(detailOne, { fg: p.muted }, p));
             } else {
-              lines.push(row);
-              const childPrefix = prefix + (isLast ? "   " : "│  ");
-              pushRich(lines, detail, Math.max(6, inner - strWidth(childPrefix) - 4), { fg: p.muted }, p, { text: childPrefix + "  ", fg: p.muted });
-              return;
+              detailBelow = true;
             }
           }
           lines.push(row);
@@ -2113,6 +2286,9 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
         }
       });
       const childPrefix = prefix + (isLast ? "   " : "│  ");
+      if (detailBelow && detail) {
+        pushRich(lines, detail, Math.max(6, inner - strWidth(childPrefix) - 4), { fg: p.muted }, p, { text: childPrefix + "  ", fg: p.muted });
+      }
       renderChildren(child, childPrefix, branchColor, depth + 1);
     });
   }
@@ -2137,6 +2313,7 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
       const prefixIndent = "  ";
       const labelWidth = Math.max(4, inner - prefixIndent.length - strWidth(connector) - 2);
       const wrapped = wrapRich(label, labelWidth, { fg: p.text, bold: true }, p);
+      let detailBelow = false;
       wrapped.forEach((part, partIndex) => {
         if (partIndex === 0) {
           const row: Line = [
@@ -2147,16 +2324,14 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
           ];
           if (detail) {
             const room = inner - lineWidth(row) - 2;
-            if (room >= 8) {
-              row.push({ text: "  ", fg: p.muted }, ...richTruncate(detail, room, { fg: p.muted }, p));
-              lines.push(row);
+            const detailOne = singleLineText(detail);
+            if (room >= 8 && strWidth(plainText(detailOne)) <= room) {
+              row.push({ text: "  ", fg: p.muted }, ...richSpans(detailOne, { fg: p.muted }, p));
             } else {
-              lines.push(row);
-              pushRich(lines, detail, Math.max(6, inner - 8), { fg: p.muted }, p, { text: prefixIndent + (isLast ? "   " : "│  ") + "  ", fg: p.muted });
+              detailBelow = true;
             }
-          } else {
-            lines.push(row);
           }
+          lines.push(row);
         } else {
           lines.push([
             { text: prefixIndent + (isLast ? "   " : "│  ") + "  ", fg: p.border },
@@ -2164,6 +2339,9 @@ function buildTree(spec: any, inner: number, p: Palette): Built {
           ]);
         }
       });
+      if (detailBelow && detail) {
+        pushRich(lines, detail, Math.max(6, inner - 8), { fg: p.muted }, p, { text: prefixIndent + (isLast ? "   " : "│  ") + "  ", fg: p.muted });
+      }
       renderChildren(child, prefixIndent + (isLast ? "   " : "│  "), branchColor, 1);
     });
   }

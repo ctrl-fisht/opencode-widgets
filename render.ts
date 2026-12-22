@@ -2513,14 +2513,21 @@ function buildSequence(spec: any, inner: number, p: Palette): Built {
     return row;
   };
 
-  const header = blankRow(width);
   const slot = Math.max(6, Math.floor(width / n));
-  participants.forEach((pt, i) => {
-    const label = " " + truncate(pt.label, Math.max(4, slot - 4)) + " ";
-    const start = Math.max(0, Math.min(width - strWidth(label), xs[i] - Math.floor(strWidth(label) / 2)));
-    putText(header, start, label, { bg: pt.color, fg: contrastFg(pt.color), bold: true });
-  });
-  rows.push({ cells: header, hasLife: false });
+  const headerTextW = Math.max(4, slot - 4);
+  const headerLines = participants.map((pt) => wrapText(pt.label, headerTextW));
+  const headerHeight = Math.max(1, ...headerLines.map((lines) => lines.length));
+  for (let lineIndex = 0; lineIndex < headerHeight; lineIndex++) {
+    const header = blankRow(width);
+    participants.forEach((pt, i) => {
+      const line = headerLines[i][lineIndex];
+      if (line === undefined) return;
+      const label = " " + (line || " ") + " ";
+      const start = Math.max(0, Math.min(width - strWidth(label), xs[i] - Math.floor(strWidth(label) / 2)));
+      putText(header, start, label, { bg: pt.color, fg: contrastFg(pt.color), bold: true });
+    });
+    rows.push({ cells: header, hasLife: false });
+  }
   pushRow(true);
 
   const indexOf = (value: unknown) => {
@@ -2543,8 +2550,17 @@ function buildSequence(spec: any, inner: number, p: Palette): Built {
 
     if (from === to) {
       const x = xs[from];
-      const labelRow = pushRow(true);
-      if (label) putText(labelRow, Math.min(width - 1, x + 2), truncate(label, Math.max(4, width - x - 3)), { fg: p.text, bold: true, bg: p.panel });
+      const nextX = from < participants.length - 1 ? xs[from + 1] : undefined;
+      const maxLabelW = nextX !== undefined ? Math.max(4, nextX - x - 2) : Math.max(4, width - x - 2);
+      const labelLines = label ? wrapText(label, maxLabelW) : [];
+      const labelRows = Math.max(1, labelLines.length);
+      for (let li = 0; li < labelRows; li++) {
+        const labelRow = pushRow(true);
+        const lineText = labelLines[li];
+        if (lineText) {
+          putText(labelRow, Math.min(width - 1, x + 2), lineText, { fg: p.text, bold: true, bg: p.panel });
+        }
+      }
       const loopRow = pushRow(true);
       putCell(loopRow, x, "├", { fg: color, bold: true });
       for (let c = x + 1; c <= Math.min(width - 1, x + 3); c++) putCell(loopRow, c, c === x + 3 ? "╮" : "─", { fg: color, bold: true });
@@ -2561,11 +2577,15 @@ function buildSequence(spec: any, inner: number, p: Palette): Built {
     const left = Math.min(x1, x2);
     const right = Math.max(x1, x2);
     if (label) {
-      const labelRow = pushRow(true);
       const maxLabelW = Math.max(4, right - left - 1);
-      const text = truncate(label, maxLabelW);
-      const start = Math.max(0, Math.min(width - strWidth(text), left + Math.max(1, Math.floor((right - left - strWidth(text)) / 2))));
-      putText(labelRow, start, text, { fg: p.text, bold: true, bg: p.panel });
+      const labelLines = wrapText(label, maxLabelW);
+      for (const line of labelLines) {
+        const labelRow = pushRow(true);
+        const text = line || " ";
+        const tw = strWidth(text);
+        const start = Math.max(0, Math.min(width - tw, left + Math.max(1, Math.floor((right - left - tw) / 2))));
+        putText(labelRow, start, text, { fg: p.text, bold: true, bg: p.panel });
+      }
     }
     const arrowRow = pushRow(true);
     for (let c = left + 1; c < right; c++) putCell(arrowRow, c, "─", { fg: color, bold: true });
